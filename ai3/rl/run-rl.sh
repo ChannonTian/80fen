@@ -15,7 +15,10 @@ LOG=${LOG:-ai3/out/logs}; SUF=${SUF:-}
 echo "$(date '+%F %T') 启动 deadline=$(date -r $DEADLINE '+%F %T')"
 rm -f $ROOT/STOP.stale; [ -f $ROOT/STOP ] && mv $ROOT/STOP $ROOT/STOP.stale
 PIDS=""
-$PY ai3/rl/rlcore.py ppo --root $ROOT --critic $CRITIC --gpi ${GPI:-4000} --lr_a ${LR_A:-3e-5} --beta0 ${BETA0:-0.1} --curve_every ${CURVE_EVERY:-300000} --pool_every ${POOL_EVERY:-20} >> $LOG/rl-learner$SUF.log 2>&1 &
+# learner 每 IPR 轮退出一次再起(进程内存会越跑越大);非 0 退出(崩了)就不再起,下面的循环看到 learner 没了就写 STOP
+( while [ ! -f $ROOT/STOP ] && [ $(date +%s) -lt $DEADLINE ]; do
+    $PY ai3/rl/rlcore.py ppo --root $ROOT --critic $CRITIC --gpi ${GPI:-4000} --lr_a ${LR_A:-3e-5} --beta0 ${BETA0:-0.1} --curve_every ${CURVE_EVERY:-300000} --pool_every ${POOL_EVERY:-20} --iters_per_run ${IPR:-30} >> $LOG/rl-learner$SUF.log 2>&1 || break
+  done ) &
 LPID=$!; PIDS="$PIDS $LPID"
 sleep 20      # 等 learner 写出 cur.json
 for w in $(seq 0 $((NA-1))); do

@@ -225,6 +225,7 @@ def cmd_ppo(a):
         os.replace(stF + '.tmp', stF)
     if not os.path.exists(stF): save_state()
     logf = open(os.path.join(root, 'logs', 'ppo.tsv'), 'a')
+    it0 = it
     def final_ckpt():
         cd = os.path.join(root, 'ckpt', f'c{it:04d}')
         if it > 0 and not os.path.exists(cd):
@@ -309,6 +310,9 @@ def cmd_ppo(a):
             nbad += 1
             if not np.isfinite(R['pg']) or nbad >= 2:
                 open(os.path.join(root, 'STOP'), 'w').write(f'learner: 数值异常 iter {it} {row}\n'); print('数值炸了,STOP'); return
+        if dev.type == 'mps': torch.mps.empty_cache()
+        if a.iters_per_run and it - it0 >= a.iters_per_run:   # 进程内存会越跑越大(12-01 量到 58 GB),定期退出让 run-rl.sh 重启;状态每轮已存
+            print(f'本进程跑了 {it - it0} 轮,退出重启', flush=True); return
     final_ckpt()
 
 ap = argparse.ArgumentParser(); sp = ap.add_subparsers(dest='cmd')
@@ -317,6 +321,6 @@ l = sp.add_parser('logp'); l.add_argument('--traj'); l.add_argument('--w'); l.ad
 p = sp.add_parser('ppo'); p.add_argument('--root', default='ai3/out/rl'); p.add_argument('--critic'); p.add_argument('--init', default='ai3/out/net-r3b')
 for k, d in (('lr_a', 1e-5), ('lr_c', 3e-4), ('clip', 0.2), ('ent', 0.001), ('vf', 0.5), ('lam', 0.95), ('beta0', 0.1), ('beta_half', 150.0), ('maxgrad', 1.0),
              ('kl_stop', 0.03), ('klref_stop', 1.0)): p.add_argument('--' + k, type=float, default=d)
-for k, d in (('gpi', 4000), ('epochs', 3), ('rows', 80000), ('maxb', 4096), ('maxlag', 4), ('seed', 0), ('curve_every', 400000), ('pool_every', 20), ('pool_keep', 12)): p.add_argument('--' + k, type=int, default=d)
+for k, d in (('gpi', 4000), ('epochs', 3), ('rows', 80000), ('maxb', 4096), ('maxlag', 4), ('seed', 0), ('curve_every', 400000), ('pool_every', 20), ('pool_keep', 12), ('iters_per_run', 0)): p.add_argument('--' + k, type=int, default=d)
 a = ap.parse_args()
 {'critic': cmd_critic, 'logp': cmd_logp, 'ppo': cmd_ppo}[a.cmd](a)

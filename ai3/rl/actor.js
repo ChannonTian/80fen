@@ -51,8 +51,10 @@ function runRL(){
       let type=MIX==='refonly'?'ref':u<0.5556?'self':u<0.7778?'hist':'ref';
       let opp=ref;
       if(type==='hist'){ if(!pool.length) type='ref'; else {
-        const name=pool[(rr()*pool.length)|0]; if(!hist.has(name)){ if(hist.size>=4) hist.delete(hist.keys().next().value); hist.set(name,L.mkPolicy(path.join(poolDir,name),name)); }
-        opp=hist.get(name); } }
+        const name=pool[(rr()*pool.length)|0];
+        if(!hist.has(name)){ let p=null; try{ p=L.mkPolicy(path.join(poolDir,name),name); }catch(e){}   // learner 可能刚把它从池里删掉
+          if(p){ if(hist.size>=4) hist.delete(hist.keys().next().value); hist.set(name,p); } }
+        if(hist.has(name)) opp=hist.get(name); else type='ref'; } }
       const op=L.opening(E,seed), lt=rr()<0.5?0:1;           // 学习队
       const roles=[0,1,2,3].map(s=> type==='self'||(s&1)===lt ? {pol:cur,sample:true,record:true} : {pol:opp,sample:false,record:false});
       const g0=rec.nd;
