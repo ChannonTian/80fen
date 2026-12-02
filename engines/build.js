@@ -24,6 +24,7 @@ const ROOT=path.join(__dirname,'..');
 const VERSIONS=[
   {ver:'v0.5.7', commit:'9be4ad5', file:'index.html', note:'0.5 系列最后一版(0.6 之前)'},
   {ver:'v0.7.0', commit:'5c8c643', file:'index.html', note:'0.7 系列第一版(含 0.6.x 全部改动 + 收官蒙特卡洛)'},
+  {ver:'v0.7.67', commit:'963462e', file:'80fen-test.html', note:'手写引擎最后一版(v0.8.0 起测试版默认换成策略网络)'},
 ];
 
 function build(){
