@@ -21,6 +21,11 @@
  * 版本 → 引擎:记录 version 里的 vX.Y.Z,在 git 历史里找 80fen-test.html 带这个标记的提交,抽块①(引擎 + AI)。
  * 同一版号有几个块①内容不同的候选时,每局取保真率最高的那个。
  * 裁判(发牌 / 合法性 / 结算)一律用当前版 —— records-check 就是用它验的。
+ *
+ * PNET=<权重目录>[:early](实现在 ai3/pnet-hook.js,语义同 ai-h2h 的 PNET):SWAP-NEW 里坐人位的那一方,打牌阶段(领出 / 跟牌)
+ *   换成 ai3 策略网络(亮主 / 埋底本来就取自记录);early = 手里 > 12 张用网络、≤ 12 张交还当前版引擎(带收官搜索)。
+ *   另三家仍是记录那一版;SAME / PHASE 各列不变(仍是记录版 AI)。不设 PNET 时输出与以前逐字节一致;设了会多打一行 [PNET] 统计。
+ *   牌谱已在读入时用 records-filter 的 isTestGame 剔掉浏览器整局测试传上去的局(「自动测试局」那一行)。
  */
 'use strict';
 const fs=require('fs'), vm=require('vm'), path=require('path'), os=require('os');
@@ -30,6 +35,7 @@ const ROOT=path.join(__dirname,'..');
 const argv=process.argv.slice(2);
 const opt=(k,d)=>{ const a=argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const HTML=path.join(ROOT,'80fen-test.html');
+const HOOK=require('../ai3/pnet-hook.js').create(process.env.PNET);   // null = 不换网络
 const NEWMODE=argv.includes('--new');   // --attrib --new:人位的对照引擎是 OVN 覆盖后的当前版(另三家仍是记录版本)
 const NEWONLY=argv.includes('--newonly');   // 只跑 fidelity + SWAP-NEW(变体对变体时用,省 4 次续打)
 const CACHE=opt('cache',path.join(os.tmpdir(),'80fen-seat-swap-cache'));
@@ -185,13 +191,24 @@ function decide(eng, r, st, seat, plays){
   return cards.map(c=>hand.find(x=>x.id===c.id)||c);
 }
 /* 从 st 接着打到底,engOf(seat) 给每个座位的引擎;返回单局结果 */
-function playOut(r, st, engOf){
+/* netSeat(只在设了 PNET、跑 SWAP-NEW 时给):这个座位的打牌阶段由策略网络决定,其余座位照旧;四家每一手都同步回内核 */
+function netDecide(r, st, seat, plays, eng){
+  const R=getCur(), hand=st.hands[seat];
+  if(!HOOK.use(hand.length)) return decide(eng,r,st,seat,plays);
+  let cards=HOOK.pick(hand);
+  if(!plays.length){ const chk=R.checkThrow(st.hands,seat,cards,r.trump); if(!chk.ok) cards=chk.forced; }
+  else{ const lead=R.classify(plays[0].cards,r.trump); if(!R.isLegalFollow(hand,lead,cards,r.trump)) cards=R.genFollow(hand,lead,r.trump,R.rng(1)); }
+  return cards.map(c=>hand.find(x=>x.id===c.id)||c);
+}
+function playOut(r, st, engOf, netSeat){
   const R=getCur(), T=r.trump, D=r.declSeat;
   let {leader,defPts,lastWinner,lastLeadSize}=st;
+  const NET=HOOK&&netSeat!=null; if(NET) HOOK.begin(st.hands,st.buried,T,D);
   while(st.hands.some(h=>h.length)){
     const plays=[];
     for(let i=0;i<4;i++){
-      const seat=(leader+i)%4, cards=decide(engOf(seat),r,st,seat,plays);
+      const seat=(leader+i)%4, cards=(NET&&seat===netSeat)?netDecide(r,st,seat,plays,engOf(seat)):decide(engOf(seat),r,st,seat,plays);
+      if(NET) HOOK.sync(cards,i===0);
       cards.forEach(c=>R.removeCard(st.hands[seat],c));
       plays.push({seat,cards});
     }
@@ -274,7 +291,9 @@ function processRecord(r, byTag, selftest){
     const sa=stateOf(r,r.tricks.length);
     out.actual=result(r,sa.defPts,sa.buried,sa.lastWinner,sa.lastLeadSize);
     if(!NEWONLY) out.same=playOut(r,stateOf(r,0),()=>V);
-    out.new=playOut(r,stateOf(r,0),s=>s===r.human?getNew():V);
+    const pn0=HOOK?[HOOK.nnet,HOOK.nsync,HOOK.P.stat.over]:null;
+    out.new=playOut(r,stateOf(r,0),s=>s===r.human?getNew():V,HOOK?r.human:null);
+    if(HOOK) out.pnet={nnet:HOOK.nnet-pn0[0],nsync:HOOK.nsync-pn0[1],over:HOOK.P.stat.over-pn0[2]};
     if(!NEWONLY) for(const k of [18,12,6]) out['p'+k]=playOut(r,stateOf(r,cutFor(r,k)),()=>V);
     out.ms=Date.now()-t0;
     return out;
@@ -643,6 +662,8 @@ function report(recs,results,excl,wall,selftest){
     if(ps.length>1) console.log(`\n玩家聚类(≥5 局的玩家 ${ps.length} 位,各玩家均值的均值) ${label} 级/局: ${fmt(pairStat(ps),3)}`);
   }
   console.log(`\n耗时: 墙钟 ${wall.toFixed(0)} s;每局 CPU 平均 ${(m(rows.map(w=>w.ms))/1000).toFixed(1)} s(含保真度 + 5 个变体),最慢 ${(Math.max(0,...rows.map(w=>w.ms))/1000).toFixed(1)} s`);
+  if(process.env.PNET){ const g=k=>rows.reduce((a,w)=>a+((w.raw.pnet||{})[k]||0),0);
+    console.log(`[PNET=${process.env.PNET}] SWAP-NEW 的人位由策略网络打:接管 ${g('nnet')} 手(${rows.length} 局),降级或超 cap ${g('over')},内核同步不符 ${g('nsync')}`); }
   const big=rows.filter(w=>Math.abs(w.pts.same)>15||Math.abs(w.pts.new)>15);
   console.log(`|HUMAN−AI| > 15 分(SWAP-SAME 或 NEW)的单局: ${big.length}/${rows.length}(单局差本来可以很大,看均值)`);
 

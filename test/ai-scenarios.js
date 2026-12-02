@@ -9,6 +9,16 @@
  *   2) 对每条反馈跑一个写死的牌面，打印实际选择 + 是否违反断言。
  * 目的是把「自对弈测不出来的配合类问题」变成可回归的硬断言 ——
  * 自对弈两边是同一个 AI，它从不带着意图去钓主，这类题目根本不会被出出来。
+ *
+ * PNET=<权重目录>  node test/ai-scenarios.js 80fen-test.html
+ *   (实现在 ai3/pnet-hook.js)把 E.aiChooseLead / E.aiChooseFollow 换成 ai3 策略网络:从场景给的局面(自己的手牌 + 平铺的 history + 本墩已出的牌 +
+ *   庄家 / 主 / 埋底)重建内核状态再 argmax 选牌;别家手牌用没见过的牌确定性补满(网络特征不看别家手牌,不影响选牌)。
+ *   信息不全 / 内核表示不了的场景(历史出牌顺序对不上、牌面超过两副牌、没见过的牌不够补……)跳过,**改用引擎回答**并在末尾统计跳过几个、为什么。
+ *   直接调 minWinFollow / coachScoreLead 等内部函数的断言不经过 aiChoose*,网络换不进去,照旧测引擎。
+ *   网络没有候选理由:返回的 cands 恒为空,读 r.cands 的断言(目前只有 2c 一条)对网络必然不过,看结果时忽略它。
+ *   甩牌(多门同领)在这里不做 checkThrow(场景里别家手牌是补的),只统计次数。
+ *   PNET_CHECK=1:每次网络接管时,另把网络的候选集合与引擎判的合法出牌对账(见 hook.checkCands),末尾给不一致的数。
+ *   早早收官的 :early 在场景里没有意义(场景手牌张数不代表局进度),不支持。不设 PNET 时输出与以前逐字节一致。
  */
 const fs=require('fs'), vm=require('vm'), path=require('path');
 const file=process.argv[2];
@@ -21,6 +31,19 @@ vm.runInContext(blocks[0],ctx,{filename:path.basename(file)});
 const E=ctx.module.exports;
 // 扫参时临时改开关:OV='{"nearBossHold":8}' node test/ai-scenarios.js index.html
 if(process.env.OV) Object.assign(E.AIP,JSON.parse(process.env.OV));
+const HOOK=require('../ai3/pnet-hook.js').create(process.env.PNET);
+const PN={calls:0,net:0,skip:0,throws:0,chk:0,chkBad:0,chkSkip:0,bad:[]};
+if(HOOK){
+  const eng={lead:E.aiChooseLead,follow:E.aiChooseFollow};
+  const wrap=(name,isLead)=>(view,plays)=>{
+    PN.calls++; const pl=isLead?[]:plays;
+    const r=HOOK.fromView(view,pl); if(r.skip){ PN.skip++; return eng[name](view,plays); }
+    if(process.env.PNET_CHECK){ const c=HOOK.checkCands(E,view,pl); PN.chk++;
+      if(c.skip) PN.chkSkip++; else if(c.extra.length||c.missing.length){ PN.chkBad++; PN.bad.push({kind:c.kind,extra:c.extra,missing:c.missing}); } }
+    PN.net++; const rr={cards:r.cards,reason:'策略网络',cands:[]}; if(E.classify(r.cards,view.trump)&&E.classify(r.cards,view.trump).type==='throw') PN.throws++; return rr;
+  };
+  E.aiChooseLead=wrap('lead',true); E.aiChooseFollow=wrap('follow',false);
+}
 
 let _id=9000;
 const RM={A:14,K:13,Q:12,J:11,T:10};
@@ -477,8 +500,8 @@ if('discardGreedy' in E.AIP){
         `关→${path(0)}  开→${path(1)}`, ()=>sameSuit(path(1)), '开时同门两张');
 }
 
-/* ── ①⑥ 统计口径：跑一批自对弈，把关键比率打出来 ─────────────────────── */
-{
+/* ── ①⑥ 统计口径：跑一批自对弈，把关键比率打出来(SCEN_NOSTAT=1 跳过,这一段 400 局自对弈要好几分钟) ─────────────────────── */
+if(!process.env.SCEN_NOSTAT){
   let n=0,lost=0,k10=0,k10lost=0;
   for(let s=1;s<=400;s++){
     try{ const r=E.simulateRound(s); if(!r) continue; n++;
@@ -489,5 +512,11 @@ if('discardGreedy' in E.AIP){
   console.log(`\n  [统计] ${n} 局自对弈，底分≥10 的局 ${k10} 局（${(100*k10/n).toFixed(0)}%）—— 护底该被触发的频率`);
 }
 
+if(HOOK){
+  console.log(`\n[PNET=${process.env.PNET}] aiChoose* 调用 ${PN.calls} 次:网络接管 ${PN.net}(其中甩牌 ${PN.throws}),跳过改用引擎 ${PN.skip}`);
+  for(const [k,v] of Object.entries(HOOK.skips)) console.log(`    跳过原因:${k} × ${v}`);
+  if(process.env.PNET_CHECK){ console.log(`    候选集对账:${PN.chk} 次,其中组合太多 / 超 cap 没比 ${PN.chkSkip},不一致 ${PN.chkBad}`);
+    PN.bad.slice(0,5).forEach(b=>console.log('      ',JSON.stringify(b))); }
+}
 console.log(`\n通过 ${pass} / 失败 ${fail}${known?` / 已知未修 ${known}`:''}\n`);
 process.exit(fail?1:0);
