@@ -815,7 +815,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.7.68(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.0(测试版)</div>
 
 
 <script>
@@ -8245,7 +8245,7 @@ const S_DEFAULT={
   dealPause:0,       // 发牌中你拿到新的可亮牌时暂停发牌、留给你决定的时间(秒);0 = 不暂停(默认关,设置里填秒数开启,如 10)
   autoLast:true,     // 这一手没得选(剩的牌恰好等于本墩要出的张数)时自动出,不用再点一下
   allowUndo:true,   // 悔牌:回到你上一手出牌前的整桌快照,独立于教练严格模式(见 undoLastPlay)
-  engineVer:['','','',''],   // 各座位的 AI 引擎版本,'' = 内置最新版(见 eng();座位 0 = 你托管时)
+  engineVer:['','','',''],   // 各座位的 AI 引擎版本,'' = 默认引擎(DEFAULT_ENGINE,见 eng();座位 0 = 你托管时)
 };
 /* 托管与「没得选」时的节奏:托管是**快进一段**,不是看 AI 慢慢想,
  * 所以思考/留桌时间都压到这两个常数以内;没得选的那一手给一个短停顿,
@@ -8269,15 +8269,20 @@ const secs=(v,fallback)=>1000*Math.max(0,(typeof v==='number'&&isFinite(v))?v:fa
  * 只换「做决定」的那几个入口:抢亮/加固打分、扣底、领出、跟牌。规则判定(合法性、
  * 甩牌检查、胜负结算)永远是当前版 —— 旧 AI 出了现行规则不认的牌,出牌处已有兜底。
  * 教练(问教练、失误反馈)也固定用当前版:它是标尺,不跟着座位换。
- * 选了还没加载完(或加载失败)的座位,这期间按最新版出,见 eng()。 */
+ * 选了还没加载完(或加载失败)的座位,这期间按内置引擎出,见 eng()。 */
 /* 正式版不要这一套(产品方,v0.7.30:「正式版不需要」)。跟 LSP 一样按**文件名**认身份,不写成常量 ——
  * 晋级是整份复制 + 改两处标记,这里要是第三处得手改的东西,迟早有一次会忘。
  * 正式版是 index.html(Pages 上根路径时文件名为空);其余(测试版、开发版、contest)照旧可选。 */
 const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?location.pathname:'').match(/[^/]*$/)||[''])[0];
   return !(f===''||f==='index.html'); })();
-const ENGINE_VERSIONS=ENGINE_PICKER?['nn-rl1','v0.7.0','v0.5.7']:[];   // 内置最新版不在表里,用 '' 表示;正式版为空 → 各座位都回落到最新版
-const ENGINE_LABEL={'nn-rl1':'策略网络 nn-rl1(档 2 试验,首次加载约 10 MB)'};   // 选项文字;没登记的就用版本号
-// 老存档没有这一格、或存的版本已从 ENGINE_VERSIONS 里撤掉 → 回落到最新版
+/* v0.8.0 起默认 AI = 策略网络 nn-rl1(产品方 12-02:「直接变为默认」)。'' 的意思从「内置引擎」改成「默认引擎」,
+ * 老存档里的 '' 自动跟着换;v0.7.68 手选过 'nn-rl1' 的,它已不在 ENGINE_VERSIONS 里,回落到 '' —— 还是同一个网络。
+ * 网络只管领出 / 跟牌;亮主 / 扣底 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎),网络没加载完或加载失败时也按它出。
+ * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
+const DEFAULT_ENGINE='nn-rl1';
+const ENGINE_VERSIONS=ENGINE_PICKER?['v0.7.67','v0.7.0','v0.5.7']:[];   // 可选的历史版本;'' = 默认引擎;正式版为空 → 各座位都是默认
+const ENGINE_LABEL={'v0.7.67':'v0.7.67(上一版手写引擎)','v0.7.0':'v0.7.0(0.7 第一版)','v0.5.7':'v0.5.7(0.5 最后一版)'};   // 选项文字;没登记的就用版本号
+// 老存档没有这一格、或存的版本已从 ENGINE_VERSIONS 里撤掉 → 回落到默认
 S.engineVer=[0,1,2,3].map(i=>{ const v=(S.engineVer||[])[i]; return ENGINE_VERSIONS.includes(v)?v:''; });
 const CUR_ENGINE={aiChooseLead,aiChooseFollow,aiDeclDecide,scoreDeclOption,aiDiscard};
 window.__CUR_ENGINE=CUR_ENGINE;   // 策略网络引擎(engines/nn-rl1.js)亮主 / 埋底转给它
@@ -8297,13 +8302,13 @@ function loadEngine(v){
   });
   return engLoading[v];
 }
-function eng(seat){ const v=S.engineVer[seat]; return engReady(v)?window.__ENGINES[v]:CUR_ENGINE; }
-// 实际生效的版本名('' = 最新版);选了但没加载上的也算最新版,座位名上就不挂版本号
+function eng(seat){ const v=S.engineVer[seat]||DEFAULT_ENGINE; return engReady(v)?window.__ENGINES[v]:CUR_ENGINE; }
+// 手选的历史版本名('' = 默认,不挂);选了但没加载上的也不挂,座位名上就不挂版本号
 function engName(seat){ const v=S.engineVer[seat]; return engReady(v)?v:''; }
 function loadSelectedEngines(){
-  for(const v of new Set(S.engineVer.filter(Boolean)))
+  for(const v of new Set(S.engineVer.map(x=>x||DEFAULT_ENGINE)))   // 默认引擎(网络)开页就开始加载
     loadEngine(v).then(ok=>{
-      if(!ok) showToast(`AI 引擎 ${v} 加载失败,对应座位先按最新版出牌`);
+      if(!ok) showToast(v===DEFAULT_ENGINE?'策略网络加载失败,AI 先按内置引擎出牌':`AI 引擎 ${v} 加载失败,对应座位先按内置引擎出牌`);
       if(G) render();
     });
 }
@@ -8398,10 +8403,11 @@ function openSettings(){
     `<div class="setHint" id="stUndoHint"></div>`+
     (ENGINE_PICKER?`<div class="setSection">AI 引擎版本(测试)</div>`+
     [1,2,3,0].map(s=>`<div class="setRow"><label>${SEAT_NAME[s]}${s===HUMAN?'(托管时)':''}</label>
-       <select id="stEng${s}"><option value="">最新版(内置)</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
+       <select id="stEng${s}"><option value="">默认:策略网络</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
-    `只换出牌/亮主/扣底的决定,规则判定和教练都按最新版。v0.5.7 = 0.5 系列最后一版,v0.7.0 = 0.7 系列第一版(0.6.x 当年没有单独存下来)。`+
-    `策略网络 nn-rl1 = 自对弈训练出来的网络,只管出牌(亮主 / 扣底仍按最新版),不给出牌理由;第一次选要下载约 10 MB。</div>`+
+    `默认 = 策略网络 nn-rl1:自对弈训练出来的网络,只管出牌(亮主 / 扣底按内置引擎),不给出牌理由;第一次打开要下载约 10 MB,下完之前按内置引擎出。`+
+    `规则判定和教练都按内置引擎(v0.7.67 的手写引擎)。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
+    `v0.5.7 = 0.5 系列最后一版(0.6.x 当年没有单独存下来)。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+
     `<div class="setSection">牌谱</div>`+
     `<div class="setRow"><label><input type="checkbox" id="stUpload"> 自动上传牌谱,帮开发者改进 AI</label></div>`+
@@ -8445,8 +8451,8 @@ function openSettings(){
     const canUndo=!!S.allowUndo&&!!G&&G.phase==='play'&&!G.ended&&G.undoStack.length>0;
     if(ENGINE_PICKER){
       for(const s of [0,1,2,3]) $('stEng'+s).value=S.engineVer[s];
-      const pend=[...new Set(S.engineVer.filter(v=>v&&!engReady(v)))];
-      $('stEngHint').textContent=pend.length?`加载中:${pend.join('、')}(加载完之前这些座位按最新版出)`:'';
+      const pend=[...new Set(S.engineVer.map(v=>v||DEFAULT_ENGINE).filter(v=>!engReady(v)))].map(v=>v===DEFAULT_ENGINE?'策略网络':v);
+      $('stEngHint').textContent=pend.length?`加载中:${pend.join('、')}(加载完之前这些座位按内置引擎出)`:'';
     }
     $('stUndo').checked=!!S.allowUndo;
     $('stUpload').checked=uploadOn(); $('stUpload').disabled=!UPLOAD_URL;
@@ -8566,9 +8572,9 @@ function openSettings(){
     const v=e.target.value;
     S.engineVer=S.engineVer.map((x,i)=>i===s?v:x);   // 换新数组:S_DEFAULT 的那份不能被改到
     saveS(); fill(); if(G) render();
-    loadEngine(v).then(ok=>{
-      if(!ok) showToast(`AI 引擎 ${v} 加载失败,${SEAT_NAME[s]}先按最新版出牌`);
-      else if(v&&G&&!G.ended) log(`AI 引擎:${SEAT_NAME[s]} 换成 ${v}`);
+    loadEngine(v||DEFAULT_ENGINE).then(ok=>{
+      if(!ok) showToast(`AI 引擎 ${v||'策略网络'} 加载失败,${SEAT_NAME[s]}先按内置引擎出牌`);
+      else if(G&&!G.ended) log(`AI 引擎:${SEAT_NAME[s]} 换成 ${v||'默认(策略网络)'}`);
       if(document.getElementById('stEngHint')) fill();
       if(G) render();
     });
@@ -8757,11 +8763,12 @@ function startRound(seed){
      undoStack:[],   // 悔牌(见 undoLastPlay):你每出一手前的整桌快照,悔一次弹一个
      // 牌谱(见 makeRecord):开局时刻、叫牌过程、是不是重打的局、各座位引擎、悔了几次
      recId:randId(), t0:Date.now(), declLog:[], replay:replayNext, redeals:redealCount,
-     engines:S.engineVer.slice(), undos:0, undoNext:false};
+     // 记开局这一刻实际生效的引擎:默认引擎(网络)还没加载完就记 ''(牌谱里写 latest = 内置引擎)
+     engines:S.engineVer.map(v=>{ const e=v||DEFAULT_ENGINE; return engReady(e)?e:''; }), undos:0, undoNext:false};
   replayNext=false;
   if(cutsLog) log(cutsLog);
   if(S.engineVer.some(Boolean))
-    log('AI 引擎:'+[1,2,3,0].map(s=>`${SEAT_NAME[s]}${s===HUMAN?'(托管)':''} ${engName(s)||'最新版'}`).join('、'));
+    log('AI 引擎:'+[1,2,3,0].map(s=>`${SEAT_NAME[s]}${s===HUMAN?'(托管)':''} ${engName(s)||'默认'}`).join('、'));
   if(dealerKnown) log(`第${M.round+1}局:${SEAT_NAME[M.dealer]} 坐庄,打${rankName(trumpRank)}(${T('counter')}只改主色,不易庄不拿底)`);
   render(); setMsg('发牌中…可随时'+T('declare')+'/'+T('counter'));
   dealTick();
