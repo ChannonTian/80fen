@@ -526,6 +526,7 @@ html.hasHover #hand .card:hover .face{border-color:var(--teal)}
 .setRow label{display:inline-flex;align-items:center;gap:8px;cursor:pointer}
 .setRow.center{justify-content:flex-start;border-bottom:0}
 .setRow input[type=checkbox]{width:22px;height:22px;accent-color:var(--teal);flex:none;margin:0}
+.setRow select{max-width:100%}   /* 引擎选项文字长(nn-rl1 那条),窄屏别撑出设置弹窗 */
 .setRow select,.setRow input[type=number],.setRow input[type=text],.setRow textarea{min-height:38px;padding:4px 10px;border:2px solid var(--ink);border-radius:10px;background:var(--card-face);font-size:15px}
 .setRow input[type=number]{width:76px}
 .setRow code{font:700 14px/1.2 ui-monospace,Menlo,monospace;background:var(--cream);padding:4px 8px;border-radius:8px}
@@ -814,7 +815,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.7.67(测试版)</div>
+<div id="versionTag">六六八十分 v0.7.68(测试版)</div>
 
 
 <script>
@@ -8274,10 +8275,12 @@ const secs=(v,fallback)=>1000*Math.max(0,(typeof v==='number'&&isFinite(v))?v:fa
  * 正式版是 index.html(Pages 上根路径时文件名为空);其余(测试版、开发版、contest)照旧可选。 */
 const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?location.pathname:'').match(/[^/]*$/)||[''])[0];
   return !(f===''||f==='index.html'); })();
-const ENGINE_VERSIONS=ENGINE_PICKER?['v0.7.0','v0.5.7']:[];   // 内置最新版不在表里,用 '' 表示;正式版为空 → 各座位都回落到最新版
+const ENGINE_VERSIONS=ENGINE_PICKER?['nn-rl1','v0.7.0','v0.5.7']:[];   // 内置最新版不在表里,用 '' 表示;正式版为空 → 各座位都回落到最新版
+const ENGINE_LABEL={'nn-rl1':'策略网络 nn-rl1(档 2 试验,首次加载约 10 MB)'};   // 选项文字;没登记的就用版本号
 // 老存档没有这一格、或存的版本已从 ENGINE_VERSIONS 里撤掉 → 回落到最新版
 S.engineVer=[0,1,2,3].map(i=>{ const v=(S.engineVer||[])[i]; return ENGINE_VERSIONS.includes(v)?v:''; });
 const CUR_ENGINE={aiChooseLead,aiChooseFollow,aiDeclDecide,scoreDeclOption,aiDiscard};
+window.__CUR_ENGINE=CUR_ENGINE;   // 策略网络引擎(engines/nn-rl1.js)亮主 / 埋底转给它
 const engLoading={};
 function engReady(v){ return !!(v&&window.__ENGINES&&window.__ENGINES[v]); }
 function loadEngine(v){
@@ -8285,8 +8288,11 @@ function loadEngine(v){
   if(!engLoading[v]) engLoading[v]=new Promise(res=>{
     const sc=document.createElement('script');
     sc.src=`engines/${v}.js`;
-    sc.onload=()=>res(engReady(v));
-    sc.onerror=()=>{ delete engLoading[v]; sc.remove(); res(false); };   // 失败了下次还能重试
+    const fail=()=>{ delete engLoading[v]; if(window.__ENGINE_WAIT) delete window.__ENGINE_WAIT[v]; sc.remove(); res(false); };   // 失败了下次还能重试
+    // 带权重文件的引擎(策略网络):脚本加载完只是登记了一个等待,权重到了才算就绪
+    sc.onload=()=>{ const w=window.__ENGINE_WAIT&&window.__ENGINE_WAIT[v];
+      if(w) w.then(()=>res(engReady(v)),fail); else res(engReady(v)); };
+    sc.onerror=fail;
     document.head.appendChild(sc);
   });
   return engLoading[v];
@@ -8392,9 +8398,10 @@ function openSettings(){
     `<div class="setHint" id="stUndoHint"></div>`+
     (ENGINE_PICKER?`<div class="setSection">AI 引擎版本(测试)</div>`+
     [1,2,3,0].map(s=>`<div class="setRow"><label>${SEAT_NAME[s]}${s===HUMAN?'(托管时)':''}</label>
-       <select id="stEng${s}"><option value="">最新版(内置)</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${v}</option>`).join('')}</select></div>`).join('')+
+       <select id="stEng${s}"><option value="">最新版(内置)</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
-    `只换出牌/亮主/扣底的决定,规则判定和教练都按最新版。v0.5.7 = 0.5 系列最后一版,v0.7.0 = 0.7 系列第一版(0.6.x 当年没有单独存下来)。</div>`+
+    `只换出牌/亮主/扣底的决定,规则判定和教练都按最新版。v0.5.7 = 0.5 系列最后一版,v0.7.0 = 0.7 系列第一版(0.6.x 当年没有单独存下来)。`+
+    `策略网络 nn-rl1 = 自对弈训练出来的网络,只管出牌(亮主 / 扣底仍按最新版),不给出牌理由;第一次选要下载约 10 MB。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+
     `<div class="setSection">牌谱</div>`+
     `<div class="setRow"><label><input type="checkbox" id="stUpload"> 自动上传牌谱,帮开发者改进 AI</label></div>`+

@@ -308,6 +308,15 @@ function playLead(st,buf,pos){
   st.cur=(seat+1)&3;
   return forced;
 }
+/* 领出,不做甩牌校验:原样放进去(a=buf, off=pos+1, m=buf[pos])。
+ * 给「重放真实历史」用 —— 别家手牌是补出来的,真实历史里成功的甩牌对着补的牌 playLead 可能判不成立而改出。 */
+function playLeadRaw(st,buf,pos){
+  const seat=st.cur, m=buf[pos];
+  describeLead(st,buf,pos+1,m);
+  putPlay(st,seat,buf,pos+1,m);
+  st.cur=(seat+1)&3;
+  return 0;
+}
 function isLegalFollow(st,seat,buf,pos){
   const n=buf[pos], T=st.tbl, eff=T.eff, h=st.hand, b=seat*54, s=st.leadSuit;
   if(n!==st.leadN) return false;
@@ -898,7 +907,7 @@ function scoreRoundT(defPoints,kittyPts,defWonLast,lastLeadSize){
 
 return {tbl,newState,setTrump,copy,reset,dealRandom,makeRng,
   decomp,maxTractor,runsOf,describeLead,
-  playLead,playFollow,isLegalFollow,resolveTrick,done,score,
+  playLead,playLeadRaw,playFollow,isLegalFollow,resolveTrick,done,score,
   enumLeads,enumFollows,enumFollowsReduced,sampleFollow,viewInfo,peekWinner,pos:POS,PTS,
   util:{effSuitT,ordIdxT,decomposeT,classifyT,isLegalFollowT,structMatchesT,resolveTrickT,checkThrowT,
         countPairsInT,maxTractorLenT,scoreRoundT,loadHands}};
