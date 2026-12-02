@@ -33,6 +33,17 @@ function opening(E,seed,level){
     hT:hands.map(ty),kT:ty(buried)};
 }
 
+/* ---- 真实开局(ai3/opening.js):切牌定先 / 逐张发牌边发边亮 / 反主 / 低分造反(可重发)/ 拿底扣底,决策可插拔。
+ * 返回形状同 opening()(seed / level(= 主牌级数)/ ts / declSeat / trump / curDecl / hands / buried / rand / hT / kT),另带 M、declLog、redeals、kitty、log。
+ * opts:M(整场状态,默认按种子从 sampleMatch 的池子抽)、deciders(座位 → 决策器,默认 E 的引擎界面语义决策器)、contest、fullRebel、gates、log 等,见 opening.js。 */
+function openingReal(E,seed,opts){
+  opts=opts||{};
+  const OP=require('../opening.js');
+  const M=opts.M||OP.sampleMatch(K.makeRng(seed*31+7));
+  const dec=OP.engineDecider(E,opts.contest?'contest':'ui');
+  return OP.run(E,seed,M,Object.assign({deciders:()=>dec},opts));
+}
+
 /* ---- 奖励:80fen-test.html levelUtility 的形状(sc 来自内核 score:defendersWin / ups / total) ---- */
 function utility(sc,myTeam,declTeam){
   const dw=sc.defendersWin, ups=sc.ups;
@@ -127,5 +138,5 @@ function playKernelGame(op,roles,rec,gi,rngS,keep){
   return {res,recStart:r0};
 }
 
-module.exports={K,F,Net,NetPolicy,levelOf,opening,utility,mkPolicy,evalPolicy,argmax,sample,Rec,playKernelGame,EPS,
+module.exports={K,F,Net,NetPolicy,levelOf,opening,openingReal,utility,mkPolicy,evalPolicy,argmax,sample,Rec,playKernelGame,EPS,
   lastLogp:()=>LASTLOGP,OM,ty};
