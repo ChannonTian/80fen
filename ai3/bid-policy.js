@@ -7,6 +7,7 @@
  *     · margin:边际头预测的 score−threshold(≥0,环境用它算 0.45+margin/40 的骰子);score / threshold 为兼容 aiDeclDecide 的形状(score = margin,threshold = 0;不动时 margin = −1);
  *     · logp:选中候选的对数概率(softmax 在 [不动, ...合法选项] 上;没有合法选项时 0、不前向);feat = {S,C,nc,chosen}(PPO 学习器重算 logp 用;legal 为空时 null)。
  *   decideRec(rec,opts):同上,rec 是 bid-feat.js 的记录形状(评估 / 数据回放用)。
+ * v3 另返回 hints(= rec.hints:引擎对每个合法选项的边际 m、top、pass …,见 bid-hints.js),RL 环境用它做骰子的边际(与权重无关)。
  * 特征版本取自 manifest.featVer(没有 = 2 = 纯局面候选特征,CD=32);v3(CD=40)的候选带引擎提示(ai3/bid-hints.js),
  * 所以 v3 的构造要给 E(块① 导出),decide(D) 里现算;decideRec(rec) 用 rec.hints(数据记录里带着)。
  *   const P=BidPolicy.load(dir,E,rng) */
@@ -42,7 +43,7 @@ class BidPolicy{
     const o=legal[top-1], opt={suit:o.suit,strength:o.strength};
     if(o.strength===1&&!o.re){ let n=0; for(const t of rec.vis) if(t<52&&(t/13|0)===BF.suitIdx(o.suit)&&t%13+2===rec.trumpRank) n++; if(n>=2) opt.hasPair=true; }
     const pass=ch>0, margin=pass?Math.min(40,Math.max(0,mg[ch]*10)):-1;
-    return {opt,pass,re:pass&&!!o.re,margin,score:margin,threshold:0,logp,chosen:ch,nc,feat:{S:Uint8Array.from(S),C:Uint8Array.from(C.subarray(0,nc*this.CD)),nc,chosen:ch}};
+    return {opt,pass,re:pass&&!!o.re,margin,score:margin,threshold:0,logp,chosen:ch,nc,hints:rec.hints,feat:{S:Uint8Array.from(S),C:Uint8Array.from(C.subarray(0,nc*this.CD)),nc,chosen:ch}};
   }
 }
 module.exports=BidPolicy;

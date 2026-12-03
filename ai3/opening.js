@@ -87,6 +87,7 @@ function engineDecider(E,mode){
  *   fireAt(seat,t0,due) → due:改写排队到点的时刻(以发牌张数计,浮点);回放牌谱对时间用
  *   human      {seat, decl:[{at,suit,strength}], lowRebel:bool, buried:[id|'S12']} 把真人的决定注进去(回放牌谱用)
  *   inject     [{seat,at,suit,strength}] 任意座位的亮主在发到第 at 张时直接应用(只验合法;配合全 null 决策器 = 校验一份亮主记录合不合规则)
+ *   onDeal({attempt,hands,kitty,first,aseed,dealerKnown})  每次(重)发牌后的回调(此刻 hands 每家 25 张,kitty 8 张,之后会被改动,要用就当场拷)
  *   redeals0   已经重发过几次(回放牌谱里最后一局用,影响 maxRedeal)
  *   fallbackDiscard(hand,trump) 决策器给的 8 张不合格时的兜底,默认 E.aiDiscard */
 function run(E,seed,M,opts){
@@ -106,6 +107,7 @@ function run(E,seed,M,opts){
     scramble=false;
     const first=dealerKnown?M.dealer:(E.cutForFirst(aseed).first+rot)%4;
     const deal=E.dealRound(aseed,first), hands=deal.hands, kitty=deal.kitty;
+    if(opts.onDeal) opts.onDeal({attempt,hands,kitty,first,aseed,dealerKnown});   // 可选:每次(重)发牌后给调用方一次回调(PPO 轨迹记全知特征用);默认无
     let trumpRank=dealerKnown?M.levels[M.dealer%2]:M.levels[first%2];
     const rankOf=s=>dealerKnown?trumpRank:M.levels[s%2];
     let decl=null, rebel=false;

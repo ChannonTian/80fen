@@ -113,7 +113,7 @@ class Rec{
  * rec:Rec(可为 null);gi:本文件内的局序号;keep:记录某个决策的概率(critic 数据抽样用,默认 1);rngS:采样 / 抽样用的 rng。
  * 返回 {st, sc(内核 score 的拷贝), recStart} */
 const KST=K.newState();
-function playKernelGame(op,roles,rec,gi,rngS,keep){
+function playKernelGame(op,roles,rec,gi,rngS,keep,trace){   // trace(可选):数组,逐手压入 {seat,types}(自检用)
   const st=KST; K.reset(st,op.hT,op.kT,op.ts,op.level,op.declSeat);
   const r0=rec?rec.nd:0;
   const used=new Set(); for(const r of roles) used.add(r.pol);
@@ -129,6 +129,7 @@ function playKernelGame(op,roles,rec,gi,rngS,keep){
       } else i=argmax(pol.sc,n);
     }
     const pos=K.pos[i];
+    if(trace){ const ln=pol.buf[pos], ty=[]; for(let q=0;q<ln;q++) ty.push(pol.buf[pos+1+q]); trace.push({seat,types:ty}); }
     if(st.nPlays===0) K.playLead(st,pol.buf,pos); else K.playFollow(st,pol.buf,pos);
   }
   const sc=K.score(st);

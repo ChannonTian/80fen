@@ -1,6 +1,6 @@
 /* ai3/open-diag.js —— 只看「开局决策换成网络」本身对结果的影响(不经 ai-h2h 的引擎对手):同种子、同整场状态,
  * 一方的开局决策器 = 网络(扣底 / 亮主任选),另一方 = 引擎,打牌两边都用 net-rl1 argmax(内核);对照 = 四家都是引擎的同一局。
- *   node ai3/open-diag.js run <种子起点> <局数> <输出前缀> [--bid=<目录>] [--bury=<目录>] [--nproc=4] [--rb=scramble|off|redeal]
+ *   node ai3/open-diag.js run <种子起点> <局数> <输出前缀> [--bid=<目录>] [--bury=<目录>] [--nproc=4] [--rb=scramble|off|redeal] [--hint=1(骰子边际取引擎提示,与权重无关)]
  * 每个种子两个方向(网络在队 0 / 队 1),各记「该队」在 网络开局 / 引擎开局 下的净分差(分 / 局)与级数效用(ai3/rl/lib.js utility)。
  * 汇总:node ai3/open-diag.js sum <输出前缀>。差 = 网络开局 − 引擎开局,>0 说明网络开局对网络那队更好。同种子配对,只有开局不一样的局才有差 → 单列。 */
 'use strict';
@@ -31,7 +31,7 @@ if(a[0]==='run'&&!process.env.DIAG_SHARD){
 }else{
   const [sk,sn]=process.env.DIAG_SHARD.split('/').map(Number);
   const E=OD.loadE(), ON=require('./open-net.js');
-  const eng=OP.engineDecider(E,'ui'), net=ON.netDeciders(E,{bidDir:opt('bid'),buryDir:opt('bury')});
+  const eng=OP.engineDecider(E,'ui'), net=ON.netDeciders(E,{bidDir:opt('bid'),buryDir:opt('bury'),hintMargin:opt('hint')==='1'?true:undefined});
   const pol=L.mkPolicy(path.join(__dirname,'out','net-rl1')), roles=[0,1,2,3].map(()=>({pol,sample:false,record:false}));
   const rb=opt('rb')||'scramble', outF=prefix+'-'+sk+'.jsonl', lines=[];
   const play=op=>{ const {res}=L.playKernelGame(op,roles,null,0,null); return res; };
