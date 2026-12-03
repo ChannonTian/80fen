@@ -1,6 +1,6 @@
 /* ai3/open-data.js —— 开局模仿数据:跑真实开局(ai3/opening.js,界面语义,四座都是引擎),记下
  *   · 扣底样本(一局一条:33 张 / 主 / 级数 / 引擎埋的 8 张)→ bury-<k>.bin(定长 56 字节/条)
- *   · 亮主决策样本(每次 aiDeclDecide 被问到、且此刻有合法选项的:局面 + 合法选项 + 引擎的「裸判断」)→ bid-<k>.bin(定长 80 字节/条)
+ *   · 亮主决策样本(每次 aiDeclDecide 被问到、且此刻有合法选项的:局面 + 合法选项 + 引擎的「裸判断」)→ bid-<k>.bin(定长 128 字节/条:80 字节局面 + 标签,后 48 字节是引擎提示 hints,见 bid-hints.js)
  * 用法:
  *   node ai3/open-data.js gen <种子起点> <分片数> <每片局数> <输出目录> [进程数=8]   并行跑,断点续跑(已有 .done 的分片跳过)
  *   node ai3/open-data.js shard <种子起点> <每片局数> <输出目录> <k>                     单个分片(gen 的子进程)
@@ -12,9 +12,9 @@
  * 标签 = 合法选项里的第几个(255 = 不动)。选项非空且标签 = 不动的样本按 PNULL 抽样保留,留下的记权重 1/PNULL(float32),指标按权重还原。 */
 'use strict';
 const fs=require('fs'), path=require('path'), vm=require('vm');
-const OP=require('./opening.js');
+const OP=require('./opening.js'), BH=require('./bid-hints.js');
 const SUITC='SHDC';
-const BURY_REC=56, BID_REC=80, PNULL=0.2, P_REDEAL=0.15;
+const BURY_REC=56, BID_REC=128, PNULL=0.2, P_REDEAL=0.15;
 
 function loadE(){
   const f=path.join(__dirname,'..','80fen-test.html');
@@ -32,6 +32,9 @@ function readBid(buf,o){
     levels:[buf[o+8],buf[o+9]],rebel:buf[o+10],cur:buf[o+11]===255?null:{seat:buf[o+11],suit:buf[o+12]===4?null:SUITC[buf[o+12]],strength:buf[o+13]},
     nlegal:buf[o+14],label:buf[o+15]===255?-1:buf[o+15],flags:buf[o+16],margin:buf[o+17]/4,weight:buf.readFloatLE(o+20),
     seed:buf.readUInt32LE(o+60),vis:[],legal:[]};
+  const hi=buf[o+80], ri=buf[o+81], m=[];
+  for(let i=0;i<r.nlegal;i++) m.push(buf.readInt16LE(o+88+2*i)/BH.Q);
+  r.hints={m,top:hi===255?-1:hi,reIdx:ri===255?-1:ri,pass:!!(buf[o+82]&1),hasRe:!!(buf[o+82]&2),rm:buf.readInt16LE(o+84)/BH.Q};
   for(let i=0;i<r.nvis;i++) r.vis.push(buf[o+24+i]);
   for(let i=0;i<r.nlegal;i++){ const b=buf[o+49+i]; r.legal.push({suit:(b>>4)===4?null:SUITC[b>>4],strength:(b>>1)&7,re:b&1}); }
   return r;
@@ -69,6 +72,9 @@ function shard(seed0,per,dir,k){
       D.vis.forEach((c,i)=>{ b[24+i]=c.id%54; });
       legal.forEach((o,i)=>{ b[49+i]=optByte(o); });
       b.writeUInt32LE(curSeed>>>0,60); b[64]=curAtt;
+      const h=BH.engineHints(E,D,legal).h;
+      b[80]=h.top<0?255:h.top; b[81]=h.reIdx<0?255:h.reIdx; b[82]=(h.pass?1:0)|(h.hasRe?2:0); b.writeInt16LE(Math.round(h.rm*BH.Q),84);
+      h.m.forEach((x,i)=>b.writeInt16LE(Math.round(x*BH.Q),88+2*i));
       bid.push(b);
       return ret;
     },

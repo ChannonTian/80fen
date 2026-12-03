@@ -12,7 +12,7 @@ function netDeciders(E,o){
   o=o||{};
   const base=OP.engineDecider(E,'ui');
   const rng=o.rng||(()=>Math.random());
-  const bid=o.bid||(o.bidDir?new BidPolicy(CandNet.load(o.bidDir),rng):null);
+  const bid=o.bid||(o.bidDir?new BidPolicy(CandNet.load(o.bidDir),rng,E):null);
   const bury=o.bury||(o.buryDir?new BuryPolicy(CandNet.load(o.buryDir),rng):null);
   const hooks=o.hooks||{}, sample=!!o.sample, stat={bid:0,bidNet:0,bury:0,fallback:0};
   return {trusted:false,name:'net'+(bid?'-bid':'')+(bury?'-bury':''),stat,bid,bury,

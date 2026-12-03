@@ -44,14 +44,14 @@ if(a[0]==='bury'){
     byTrump:Object.fromEntries(Object.entries(byTs).map(([k,v])=>[k,{n:v.n,exact:v.exact/v.n,overlap:v.ov/v.n}]))},null,1));
 }
 else if(a[0]==='bid'){
-  const dir=a[1], P=new BidPolicy(CandNet.load(a[2]),()=>0.5);
+  const dir=a[1], P=new BidPolicy(CandNet.load(a[2]),()=>0.5,OD.loadE());
   let W=0, acc=0, tp=0, fp=0, fn=0, both=0, agree=0, re=0, reOk=0, mae=0, nm=0, n=0, nNow={0:[0,0],1:[0,0]};
   const decl=[0,0,0,0]; // 要亮的决策按强度
   for(const f of files(dir,'bid')){
     const buf=fs.readFileSync(path.join(dir,f));
     for(let o=0;o+OD.BID_REC<=buf.length;o+=OD.BID_REC){
       const r=OD.readBid(buf,o); if(OD.split(r.seed)!==2) continue;
-      const res=P.decideRec({vis:r.vis,seat:r.seat,trumpRank:r.trumpRank,dealt:r.dealt,now:r.now,dealerKnown:r.dealerKnown,dealer:r.dealer,first:r.first,levels:r.levels,rebel:r.rebel,cur:r.cur,legal:r.legal},{sample:false});
+      const res=P.decideRec({vis:r.vis,seat:r.seat,trumpRank:r.trumpRank,dealt:r.dealt,now:r.now,dealerKnown:r.dealerKnown,dealer:r.dealer,first:r.first,levels:r.levels,rebel:r.rebel,cur:r.cur,legal:r.legal,hints:r.hints},{sample:false});
       const w=r.weight, lab=r.label+1, ch=res.chosen; n++; W+=w;
       const ok=lab===ch; acc+=ok?w:0; const a_=nNow[r.now]; a_[1]+=w; if(ok) a_[0]+=w;
       if(lab>0&&ch>0){ tp+=w; both+=w; if(lab===ch) agree+=w; } else if(lab>0) fn+=w; else if(ch>0) fp+=w;
@@ -60,7 +60,7 @@ else if(a[0]==='bid'){
     }
   }
   console.log(JSON.stringify({testDecisions:n,weightedN:W,accuracy:acc/W,declareRecall:tp/(tp+fn),declarePrecision:tp/(tp+fp),optionAgreeWhenBothDeclare:agree/both,
-    reinforceShare:re/W,reinforceAcc:reOk/re,accNowFalse:nNow[0][0]/nNow[0][1],accNowTrue:nNow[1][0]/nNow[1][1],marginMAE_onCorrectDeclare:mae/nm},null,1));
+    reinforceShare:re/W,reinforceAcc:reOk/re,fireTimeAgreement_accNowTrue:nNow[1][0]/nNow[1][1],accNowFalse:nNow[0][0]/nNow[0][1],accNowTrue:nNow[1][0]/nNow[1][1],marginMAE_onCorrectDeclare:mae/nm},null,1));
   const T=OD.stat(dir); console.log(`全量:空选项决策 ${T.empty}(引擎必不动,网络也不前向)/ 非空 ${T.declare+T.nullAll};把空选项计作正确后的整体正确率 ≈ ${((acc/W*(T.declare+T.nullAll)+T.empty)/(T.declare+T.nullAll+T.empty)).toFixed(4)}`);
 }
 else if(a[0]==='flow'){

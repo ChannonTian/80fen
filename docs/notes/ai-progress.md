@@ -8,6 +8,21 @@
 
 ## 〇、接手速览(按日期,最新的在最上面)
 
+> **12-03 夜:亮主网络 v3 = 「引擎提示」做候选特征(残差式),模仿几乎精确:留出集正确率 100%、到点复判一致 100%,配对诊断 −0.010 ±0.005 分(v2 是 −2.11);h2h 10.05 ±0.42 分 / 0.179 ±0.009 级(基线 10.03 / 0.180,v2 8.92)。**
+> · **为什么:** v2 的 −2.1 分来自「选了别的花色(每局 −30)/ 别的庄家(−75)」,引擎的挑选是手调打分上的 argmax,网络在门槛面附近学不精确。办法:把引擎自己对每个合法选项的判断当候选特征喂给网络,模仿就退化成「读提示」,以后 PPO 只需要学偏离。
+> · **提示(`ai3/bid-hints.js` 的 `engineHints(E,D,legal)`):** 全部调引擎函数,没有重写公式 —— 引擎的 `aiDeclDecide(D)`(拿 top / baseline / threshold)+ `scoreDeclOption` 逐个选项算 `m_o = score_o − baseline − threshold`(量化到 1/16)、加固用 `canReinforce2` + asPair/asSingle。
+>   `ai3/bid-hints-check.js`:2 万局真实开局(10.9 万个有选项的决策点)与 `enginePre` 逐项相同(re / opt / pass / margin / top 的符号),0 不一致。
+> · **特征 v3(`bid-feat.js`,`feat(rec,S,C,ver)`,候选 32 → 40 维,manifest 里 `featVer:3`;没有 featVer = v2,CD=32,行为不变):** 32/33 = 边际 m 的正 / 负部分(min(250,round(4|m|)),缩放 1/40;「不动」候选上放引擎最高选项的边际)、34 = 引擎最高选项、35 = 引擎会动它(最高且过门槛)、36 = 引擎选这个加固、37/38 = 加固项 asPair−asSingle 正 / 负、39 = 引擎什么都不做(「不动」候选)。全是花色无关维度,置换增广不用改(`layout(ver)`)。
+> · **接口:** `BidPolicy(net,rng,E)`(v3 必须给 E;`decide(D)` 现算提示,`decideRec(rec)` 用 `rec.hints`)、`BidPolicy.load(dir,E,rng)`;`open-net.js` 的 `netDeciders` 把 E 传进去;`PBID=ai3/out/bid-v2` 照常加载,同种子 20 局输出与改动前逐字相同(`PBID` / `PNET` / 不设 三种 cmp 一致)。
+> · **数据:** `open-data.js` 记录 80 → 128 字节(后 48 字节 = 提示:top / re 下标、pass / hasRe、rm、每个选项的 int16 边际 ×16);同种子重跑,条数与旧数据完全相同(40 万局 / 411.3 万条亮主决策,2 分钟)。旧数据在 `ai3/out/open-data-v2/`(可删)。`bid-export.js` 默认导出 v3 特征(`BID_FEATVER=2` 导 v2 不再可用,因为记录格式变了)。
+> · **训练:** `bid-train.py --epochs 6 --h1 512 --h2 256 --wnow 3`(5 分钟、MPS;到点复判的样本损失 ×3),`ai3/out/bid-v3`(512/256,~0.5M 参数)。第 2 轮起验证损失就是 0.0000。
+> · **验收:** 留出集(open-eval bid):正确率 1.0000(召回 / 精确 / 选项一致 / 加固 / now=true / now=false 全是 1.0000),边际头 MAE 0.05。整局(4000 种子,flow):定主花色 99.95% / 庄家座位 99.98% / 强度 99.95% / 无人亮主 5.075% = 5.075%(差的 2 局是骰子:边际头 MAE 0.05 让 `0.45+margin/40` 的比较翻了边)。
+>   **配对诊断(2 万种子 × 两方向 = 4 万局):开局不同 7 局(0.02%,v2 是 6.5%),−0.010 ±0.005 分 / 局,级数 −0.000 ±0.000**(v2 −2.11 ±0.14)。
+>   自检:JS vs PyTorch float64 2000 条,分数相对误差 2.3e-7、logp 5.6e-11、边际头 7.8e-7(线 1e-5);`open-check legal`(argmax + 采样各 3000 局):0 非法、0 回退。
+> · **强度(`OPEN=real PNET=net-rl1:agree PBID=bid-v3`,4 × 350,种子 1400000 起):**10.05 ±0.42 分 / +0.179 ±0.009 级**(四批 10.31 / 9.30 / 10.08 / 10.52 分;0.194 / 0.165 / 0.176 / 0.179 级;亮主网络前向每批 1.1~1.4 万次),与基线无差别。 基线(无 PBID)10.03 ±0.42 / 0.180 ±0.009,v2 8.92 ±0.48 / 0.177 ±0.009。
+> · **文件:** `ai3/bid-hints.js`(新)、`bid-hints-check.js`(新)、`bid-feat.js` / `bid-policy.js` / `bid-export.js` / `bid-train.py` / `open-data.js` / `open-net.js` / `open-eval.js`(flow 不变,bid 带 hints 与 `fireTimeAgreement_accNowTrue`)/ `open-check.js`。
+> · **下一步:** ④ 合成 PPO 时,亮主用 v3 起步(初始 = 引擎),扣底用 bury-v1;PPO 只需学「偏离提示」。注意 v3 依赖 E(块① 导出)现算提示,每次决策多一次 `aiDeclDecide` 的开销;扣底网络(70% 整套一致)还没有同类的提示,是下一个模仿误差的来源。
+
 > **12-03:阶段 3 ② 扣底网络 + ③ 亮主网络(模仿引擎)做完,接进 `ai3/opening.js` 的可插拔决策器;下一步 ④ 合成一套 PPO(不在这一步里)。**
 > · **数据:** `ai3/open-data.js`(并行 + 断点续跑;`gen <种子起点> <片数> <每片局数> <目录>`):真实开局、四座都是引擎、整场状态 `sampleMatch`、造反规则 85% `off` / 15% `redeal`,种子 3e8 起(与 ai-h2h 的 1.4e6 起不重叠);
 >   **40 万局开局 / 118 秒(8 核,约 440 局/核·秒)→ 40 万条扣底样本 + 411 万条亮主决策样本**(要亮 155 万 + 被按 20% 抽样留下的「不动」256 万,记权重 5;另有 2335 万条「此刻没有合法选项」的决策只计数不存)。亮主「裸判断」= `opening.js` 新拆出的 `enginePre`(不含骰子),骰子是 `applyDice`(环境掷);`engineDecider.decl` 改成两者复合,**3000 种子 × 2 种造反规则与旧代码逐字相同**。

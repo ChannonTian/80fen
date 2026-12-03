@@ -32,10 +32,10 @@ if(a[0]==='dump'){
       }
     }
   }else{
-    const P=new BidPolicy(net,K.makeRng(7)), rs=samples('bid',OD.readBid,OD.BID_REC,N*3).filter(r=>r.nlegal>0).slice(0,N);
+    const P=new BidPolicy(net,K.makeRng(7),OD.loadE()), rs=samples('bid',OD.readBid,OD.BID_REC,N*3).filter(r=>r.nlegal>0).slice(0,N);
     const sc=new Float32Array(32), mg=new Float32Array(32);
     for(const r of rs) for(const sample of [false,true]){
-      const x=P.decideRec({vis:r.vis,seat:r.seat,trumpRank:r.trumpRank,dealt:r.dealt,now:r.now,dealerKnown:r.dealerKnown,dealer:r.dealer,first:r.first,levels:r.levels,rebel:r.rebel,cur:r.cur,legal:r.legal},{sample});
+      const x=P.decideRec({vis:r.vis,seat:r.seat,trumpRank:r.trumpRank,dealt:r.dealt,now:r.now,dealerKnown:r.dealerKnown,dealer:r.dealer,first:r.first,levels:r.levels,rebel:r.rebel,cur:r.cur,legal:r.legal,hints:r.hints},{sample});
       net.scores(Uint8Array.from(x.feat.S),Uint8Array.from(x.feat.C),x.nc,sc,mg);
       res.push({sample,logp:x.logp,steps:[{S:Array.from(x.feat.S),C:Array.from(x.feat.C),nc:x.nc,chosen:x.chosen,logp:x.logp,scores:Array.from(sc.subarray(0,x.nc)),margin:Array.from(mg.subarray(0,x.nc))}]});
     }

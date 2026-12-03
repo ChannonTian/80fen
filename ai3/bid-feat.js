@@ -16,15 +16,21 @@ field('dealt',1,1/250); field('nvis',1,1/250); field('now',1);
 field('rank',13); field('myLv',13); field('oppLv',13); field('myGate',1); field('oppGate',1);
 field('dealerKnown',1); field('dealerRel',4); field('firstRel',4);
 field('curKind',4); field('curStr',4); field('curSuit',5); field('rebel',1);
-const CDIM=32; let CD=CDIM;
-const CSCALE=new Array(CD).fill(1); CSCALE[CD-1]=1/250;
+/* 候选特征版本:v2 = 32 维(纯局面);v3 = 40 维 = v2 + 引擎提示 8 维(见 ai3/bid-hints.js,rec.hints)。manifest 里 featVer 标版本,没有就是 v2。 */
+const CD2=32, CD3=40, CD=CD3;
+const CDV=ver=>ver>=3?CD3:CD2;
+const mkCScale=ver=>{ const c=new Array(CDV(ver)).fill(1); c[31]=1/250; if(ver>=3) for(const i of [32,33,37,38]) c[i]=1/40; return c; };
+const CSCALE=mkCScale(3), CSCALE2=mkCScale(2);
+const qm=x=>Math.min(250,Math.round(4*x));
 const q=x=>{ x=Math.round(x*250); return x<0?0:x>250?250:x; };
 
 /* 一个合法选项 → (花色下标 0..4, 强度, re) */
 const suitIdx=s=>s===null||s===undefined?4:SUITC.indexOf(s);
 
 /* rec:{vis:[牌种],seat,trumpRank,dealt,now,dealerKnown,dealer,first,levels,rebel,cur:{seat,suit,strength}|null,legal:[{suit,strength,re?}],gates?}
- * 写 S(SD)和 C(nc*CD),返回候选数 nc(含「不动」,下标 0)。 */
+ * 写 S(SD)和 C(nc*CD),返回候选数 nc(含「不动」,下标 0)。ver=3 时 rec.hints 必须有(见 bid-hints.js),CD=40:
+ *   32/33 = 引擎边际 m 的正 / 负部分(min(250,round(4|m|)),缩放 1/40;「不动」候选上放引擎最高分选项的边际)、34 = 是引擎最高分选项、35 = 引擎会动它(最高分且过门槛)、
+ *   36 = 引擎选这个加固、37/38 = 加固项上 asPair−asSingle 的正 / 负部分(同 32/33 口径)、39 = 引擎什么都不做(只在「不动」候选上)。 全是花色无关的维度。 */
 const CNT=new Uint8Array(54);
 function suitBlock(rec,tr,s,out,o){
   for(let r=2;r<=14;r++) out[o+r-2]=CNT[s*13+r-2];
@@ -32,7 +38,9 @@ function suitBlock(rec,tr,s,out,o){
   let len=0; for(let r=2;r<=14;r++) if(r!==tr) len+=CNT[s*13+r-2];
   out[o+16]=len;
 }
-function feat(rec,S,C){
+function feat(rec,S,C,ver){
+  ver=ver||2; const CD=CDV(ver), hn=ver>=3?rec.hints:null;
+  if(ver>=3&&!hn) throw new Error('v3 特征需要 rec.hints');
   S.fill(0,0,SD);
   CNT.fill(0); for(const t of rec.vis) CNT[t]++;
   const tr=rec.trumpRank, seat=rec.seat;
@@ -52,6 +60,10 @@ function feat(rec,S,C){
   S[OFF.rebel]=rec.rebel?1:0;
   // 候选:0 = 不动
   let nc=1; C.fill(0,0,CD); C[0]=1;
+  if(hn){
+    const mt=hn.top>=0?hn.m[hn.top]:0; C[32]=qm(Math.max(0,mt)); C[33]=qm(Math.max(0,-mt));
+    C[39]=(hn.reIdx<0&&!(hn.top>=0&&hn.pass))?1:0;
+  }
   for(const o of rec.legal){
     const b=nc*CD, si=suitIdx(o.suit); C.fill(0,b,b+CD);
     C[b+1+si]=1; C[b+6+o.strength-1]=1;
@@ -62,16 +74,22 @@ function feat(rec,S,C){
     C[b+13]=(o.strength===1&&n>=2)?1:0;
     if(si<4) for(let j=0;j<PS;j++) C[b+14+j]=S[si*PS+j];
     C[b+31]=q(Math.max(0,o.strength-(cur?cur.strength:0))/4);
+    if(hn){
+      const li=nc-1;
+      if(re){ C[b+36]=hn.reIdx===li?1:0; C[b+37]=qm(Math.max(0,hn.rm)); C[b+38]=qm(Math.max(0,-hn.rm)); }
+      else{ const m=hn.m[li]; C[b+32]=qm(Math.max(0,m)); C[b+33]=qm(Math.max(0,-m)); C[b+34]=hn.top===li?1:0; C[b+35]=(hn.top===li&&hn.pass)?1:0; }
+    }
     nc++;
   }
   return nc;
 }
 /* 增广用下标:SPERM[π] 把局面行换位(新[j]=旧[SIDX[π][j]]),CPERM[π] 同理。π = 花色置换(旧花色 s → 新花色 π[s]) */
-function layout(){
+function layout(ver){
+  const CD=CDV(ver||3);
   const perms=[]; (function gen(a,rest){ if(!rest.length){ perms.push(a.slice()); return; } for(let i=0;i<rest.length;i++) gen(a.concat(rest[i]),rest.filter((_,k)=>k!==i)); })([],[0,1,2,3]);
   const sidx=perms.map(p=>{ const idx=[...Array(SD).keys()];
     for(let s=0;s<4;s++){ for(let j=0;j<PS;j++) idx[p[s]*PS+j]=s*PS+j; idx[OFF.curSuit+p[s]]=OFF.curSuit+s; } return idx; });
   const cidx=perms.map(p=>{ const idx=[...Array(CD).keys()]; for(let s=0;s<4;s++) idx[1+p[s]]=1+s; return idx; });
   return {SD,CD,perms,sidx,cidx};
 }
-module.exports={SD,CD,PS,OFF,SSCALE:Float32Array.from(SSCALE),CSCALE:Float32Array.from(CSCALE),feat,layout,GATES,suitIdx,SUITC};
+module.exports={SD,CD,CD2,CD3,CDV,PS,OFF,SSCALE:Float32Array.from(SSCALE),CSCALE:Float32Array.from(CSCALE),CSCALE2:Float32Array.from(CSCALE2),mkCScale,feat,layout,GATES,suitIdx,SUITC};

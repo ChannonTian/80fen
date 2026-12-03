@@ -111,6 +111,6 @@ for ep in range(ep0, a.epochs):
     r = evaluate()
     print(f'ep {ep}: train ce {tl/tn:.4f}  val ' + ' '.join(f'{k} {v:.4f}' for k, v in r.items()) + f'  ({time.time()-t0:.0f}s)', flush=True)
     if r['loss'] < best:
-        best = r['loss']; export(net, a.out, sscale, cscale, {'kind': 'bid', 'val': r, 'epoch': ep})
+        best = r['loss']; export(net, a.out, sscale, cscale, {'kind': 'bid', 'featVer': lay.get('featVer', 2), 'val': r, 'epoch': ep})
     torch.save({'net': net.state_dict(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'ep': ep + 1, 'best': best}, ck)
 print('best val loss', best)
