@@ -70,7 +70,11 @@ const tkey=cards=>cards.map(c=>c.id%54).sort((a,b)=>a-b).join(',');
 const OPEN_REAL=process.env.OPEN==='real';
 let OPENM=null; const DECS=new Map();
 if(OPEN_REAL) OPENM=require('../ai3/opening.js');
-const decOf=b=>{ let d=DECS.get(b); if(!d){ d=OPENM.engineDecider(b,'ui'); DECS.set(b,d); } return d; };
+/* PBURY=<目录> / PBID=<目录>(只在 OPEN=real 下有意义,只换新版这一方):扣底 / 亮主由 ai3 的模仿网络决定(argmax),另一件仍是引擎;造反仍是引擎。
+ * 亮主网络只替换 aiDeclDecide 的「裸判断」,骰子仍由环境掷(ai3/open-net.js)。不设则下面全部不执行,输出与改动前逐字相同。 */
+let NETDEC=null;
+if(OPEN_REAL&&(process.env.PBURY||process.env.PBID)) NETDEC=require('../ai3/open-net.js').netDeciders(NEW,{buryDir:process.env.PBURY,bidDir:process.env.PBID});
+const decOf=b=>{ if(NETDEC&&b===NEW) return NETDEC; let d=DECS.get(b); if(!d){ d=OPENM.engineDecider(b,'ui'); DECS.set(b,d); } return d; };
 
 function playRound(seed, aiOf){
   let hands,trump,declSeat,curDecl,buried,rand,declLog=null;
@@ -229,6 +233,7 @@ console.log(`    跳级(本局升 ≥2 级)  新版 ${jumpNew} 次 / 旧版 ${ju
 console.log(`  新版坐庄丢掉最后一墩 ${(100*lostNew/nNew).toFixed(1)}%  (${lostNew}/${nNew})`);
 console.log(`  旧版坐庄丢掉最后一墩 ${(100*lostOld/nOld).toFixed(1)}%  (${lostOld}/${nOld})`);
 console.log(`  庄家守住 ${(100*held/nDecl).toFixed(1)}%  (${held}/${nDecl})—— 两边合计,LEVEL 分级对照时看它`);
+if(NETDEC) console.log(`  [PBURY/PBID] 亮主网络前向 ${NETDEC.stat.bidNet} 次(被问 ${NETDEC.stat.bid} 次),扣底网络 ${NETDEC.stat.bury} 次,回退引擎 ${NETDEC.stat.fallback} 次`);
 if(NETP){
   console.log(`  [PNET] 网络接管 ${NNET} 手(领出 ${NETP.stat.lead} / 跟牌 ${NETP.stat.follow},降级或超 cap ${NETP.stat.over}),内核同步不符 ${NSYNC}`);
   if(AGREE) console.log('  [PNET] 与引擎选择的一致率(候选≥2 的决策):'+Object.keys(AGREE).sort().map(k=>`${k} ${(100*AGREE[k][0]/AGREE[k][1]).toFixed(1)}%(${AGREE[k][1]})`).join('  '));

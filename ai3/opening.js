@@ -36,23 +36,36 @@ const ty=cards=>cards.map(c=>c.id%54).sort((x,y)=>x-y);
 const optKey=o=>o.suit+':'+o.strength;
 
 /* ---- 引擎决策器(界面语义 / 比赛语义)。E = 该座位所用 build 的块① 导出(含 aiDeclDecide / scoreDeclOption / aiDiscard) ---- */
+/* 亮主决策拆成两段:pre(D) = 引擎对这一刻局面的「裸判断」(不含骰子,只依赖 D 的牌 / 局面),applyDice(D,pre,contest) = 环境加骰子
+ * (界面里这是 aiDeclThink 的事:加固 0.9、首亮 0.45+margin/40;now=true 不掷)。网络替换的是 pre 这一段(ai3/open-net.js)。
+ *   pre = {re: {suit,strength:2}|null(能加固且亮对的分高于维持单张),d: {opt,margin(= score−threshold),pass}|null(aiDeclDecide 无合法选项时为 null)}
+ * 注意 rand 的取数顺序:加固先掷(若有),再掷首亮 —— 与界面一致(同一把 rng 的第 1、第 2 个数)。 */
+function enginePre(E,D){
+  let re=null;
+  if(E.canReinforce2(D.curDecl,D.seat,D.vis,D.trumpRank,D.rebelHappened)){
+    const asPair=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:2}).score;
+    const asSingle=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:1,hasPair:true}).score;
+    if(asPair>asSingle) re={suit:D.curDecl.suit,strength:2};
+  }
+  const d=E.aiDeclDecide(D);
+  return {re,d:d?{opt:d.opt,margin:d.score-d.threshold,pass:d.pass}:null};
+}
+function applyDice(D,pre,contest){
+  if(pre.re&&(contest||D.now||D.rand()<0.9)) return pre.re;
+  const d=pre.d;
+  if(!d) return null;
+  if(contest) return d.pass?d.opt:null;
+  if(d.margin<0) return null;
+  if(D.now) return d.opt;
+  return D.rand()<Math.min(0.95,0.45+d.margin/40)?d.opt:null;
+}
+
+/* ---- 引擎决策器(界面语义 / 比赛语义)。E = 该座位所用 build 的块① 导出(含 aiDeclDecide / scoreDeclOption / aiDiscard) ---- */
 function engineDecider(E,mode){
   const contest=mode==='contest';
   return {trusted:true,name:'engine-'+(contest?'contest':'ui'),
-    decl(D){
-      if(E.canReinforce2(D.curDecl,D.seat,D.vis,D.trumpRank,D.rebelHappened)){
-        const asPair=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:2}).score;
-        const asSingle=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:1,hasPair:true}).score;
-        if(asPair>asSingle&&(contest||D.now||D.rand()<0.9)) return {suit:D.curDecl.suit,strength:2};
-      }
-      const d=E.aiDeclDecide(D);
-      if(!d) return null;
-      if(contest) return d.pass?d.opt:null;
-      const margin=d.score-d.threshold;
-      if(margin<0) return null;
-      if(D.now) return d.opt;
-      return D.rand()<Math.min(0.95,0.45+margin/40)?d.opt:null;
-    },
+    pre:D=>enginePre(E,D),
+    decl(D){ return applyDice(D,enginePre(E,D),contest); },
     lowRebel(v){ return contest?true:v.rand()<0.7; },
     discard(hand,trump,ctx){
       if(!contest) return E.aiDiscard(hand,trump);
@@ -272,4 +285,4 @@ function sampleMatch(rng,P){
   return {levels:[l0,l1],dealer:dealer<0?-1:(dealer+r)%4,round,played:[p0,p1],scramble:false,rot:0};
 }
 
-module.exports={run,engineDecider,sampleMatch,DELAY_BASE,DELAY_SPAN,TICK};
+module.exports={run,engineDecider,enginePre,applyDice,sampleMatch,DELAY_BASE,DELAY_SPAN,TICK};
