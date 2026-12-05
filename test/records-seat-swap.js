@@ -26,6 +26,16 @@
  *   换成 ai3 策略网络(亮主 / 埋底本来就取自记录);early = 手里 > 12 张用网络、≤ 12 张交还当前版引擎(带收官搜索)。
  *   另三家仍是记录那一版;SAME / PHASE 各列不变(仍是记录版 AI)。不设 PNET 时输出与以前逐字节一致;设了会多打一行 [PNET] 统计。
  *   牌谱已在读入时用 records-filter 的 isTestGame 剔掉浏览器整局测试传上去的局(「自动测试局」那一行)。
+ *
+ * --nnrec(网络时代的牌谱):不加时,有座位用过非 latest 引擎的局一律排除(输出与以前逐字节一致);加了以后,记录里 engines[座位] 说是什么,
+ *   那个座位的 AI 就是什么 —— 用的是浏览器当时加载的那份代码本身(不是另写一份):
+ *     latest        = 那个记录版本的块①(同以前);
+ *     v0.7.67 / v0.7.0 / v0.5.7 = engines/<版本>.js(浏览器就是加载它;RULES 随本局规则一起改);
+ *     nn-rl2        = engines/nn-rl2.js + nn-rl2.f32;
+ *     nn-rl1        = v0.8.0 的 engines/nn-rl1.js + .f32(已不在工作树,从 git a052235 抽到 ai3/out/nn-engines/;与 v0.7.68 的那份逐字节相同)。
+ *   网络模块的「后备」(它交还的那几手、亮主 / 扣底以外的入口)指向当局记录版本的块① —— 和浏览器里 window.__CUR_ENGINE 一样。
+ *   这些座位在 SWAP-SAME / PHASE-* / SWAP-NEW 的另三家里照样用(座位 0 用 engines[0]);SWAP-NEW 里人的座位仍按 PNET / 当前引擎。
+ *   fidelity 按「座位引擎种类」分别统计;报告多出按座位引擎分组(引擎时代 / 网络时代 / 仅历史引擎 / 合计)的 HUMAN−AI。
  */
 'use strict';
 const fs=require('fs'), vm=require('vm'), path=require('path'), os=require('os');
@@ -37,6 +47,7 @@ const opt=(k,d)=>{ const a=argv.find(x=>x.startsWith('--'+k+'=')); return a?a.sl
 const HTML=path.join(ROOT,'80fen-test.html');
 const HOOK=require('../ai3/pnet-hook.js').create(process.env.PNET);   // null = 不换网络
 const NEWMODE=argv.includes('--new');   // --attrib --new:人位的对照引擎是 OVN 覆盖后的当前版(另三家仍是记录版本)
+const NNREC=argv.includes('--nnrec');   // 网络时代牌谱:按 engines[座位] 还原每个座位的 AI
 const NEWONLY=argv.includes('--newonly');   // 只跑 fidelity + SWAP-NEW(变体对变体时用,省 4 次续打)
 const CACHE=opt('cache',path.join(os.tmpdir(),'80fen-seat-swap-cache'));
 
@@ -69,6 +80,44 @@ function buildIndex(){
 }
 const ENG={};   // hash → engine
 function engineByHash(h){ return ENG[h]||(ENG[h]=loadSrc(fs.readFileSync(path.join(CACHE,h+'.js'),'utf8'))); }
+/* ---------------- --nnrec:历史引擎模块 / 策略网络模块(浏览器加载的那份代码)---------------- */
+const NNDIR=path.join(ROOT,'ai3','out','nn-engines');
+const REPRO=new Set(['latest','v0.7.67','v0.7.0','v0.5.7','nn-rl1','nn-rl2']);
+const NNW={};          // 网络模块共用的 window(__CUR_ENGINE 每局指向记录版本的块①)
+const SEATMOD={};      // 版本 / 网络名 → 引擎对象
+function vmCtx(extra){ const ctx={console,Math,Object,Array,Set,Map,JSON,String,Number,URL,performance,...extra}; ctx.globalThis=ctx; return vm.createContext(ctx); }
+function loadHistModule(v){
+  const f=path.join(ROOT,'engines',v+'.js'); let src=fs.readFileSync(f,'utf8');
+  const a='var module={exports:{}};'; if(src.split(a).length!==2) throw new Error(f+':找不到唯一的 module 声明');
+  src=src.replace(a,'var module=window.__MOD={exports:{}};');
+  const win={}; vm.runInContext(src,vmCtx({window:win}));
+  SEATMOD[v]=win.__ENGINES[v]; EXTRA_ENG.push(win.__MOD.exports);   // exports 带 RULES,applyRules 要改它
+}
+async function loadNNModule(name){
+  let dir=path.join(ROOT,'engines');
+  if(!fs.existsSync(path.join(dir,name+'.js'))){   // nn-rl1 已从工作树撤掉:从 v0.8.0 的提交抽出来放 ai3/out/nn-engines/
+    dir=NNDIR; fs.mkdirSync(dir,{recursive:true});
+    for(const e of ['.js','.f32']) if(!fs.existsSync(path.join(dir,name+e)))
+      fs.writeFileSync(path.join(dir,name+e),execFileSync('git',['show','a052235:engines/'+name+e],{cwd:ROOT,maxBuffer:64<<20}));
+  }
+  const file=path.join(dir,name+'.js'), src=fs.readFileSync(file,'utf8');
+  const fetchShim=u=>{ const b=fs.readFileSync(new URL(u)); return Promise.resolve({ok:true,status:200,arrayBuffer:()=>Promise.resolve(b.buffer.slice(b.byteOffset,b.byteOffset+b.length))}); };
+  vm.runInContext(src,vmCtx({window:NNW,document:{currentScript:{src:'file://'+file}},fetch:fetchShim}));
+  await NNW.__ENGINE_WAIT[name]; SEATMOD[name]=NNW.__ENGINES[name];
+}
+async function initEngines(){
+  for(const v of ['v0.7.67','v0.7.0','v0.5.7']) loadHistModule(v);
+  for(const n of ['nn-rl1','nn-rl2']) await loadNNModule(n);
+}
+/* 这一局四个座位的引擎(V = 记录版本的块①)。不带 --nnrec 时四个座位都是 V,和以前一样 */
+function seatEngines(r,V){
+  if(!NNREC) return [V,V,V,V];
+  NNW.__CUR_ENGINE=V;
+  const e=r.engines||[];
+  return [0,1,2,3].map(s=>{ const k=e[s]||'latest'; if(k==='latest') return V; if(!SEATMOD[k]) throw new Error('座位引擎无法复现:'+k); return SEATMOD[k]; });
+}
+const kindOf=(r,s)=>(r.engines&&r.engines[s])||'latest';
+const eraOf=r=>{ const ks=[1,2,3].map(s=>kindOf(r,s)); return ks.some(k=>k.startsWith('nn-'))?'net':ks.every(k=>k==='latest')?'engine':'hist'; };
 let CUR=null;
 function getCur(){ return CUR||(CUR=loadSrc(blockOf(fs.readFileSync(HTML,'utf8')))); }
 /* OVN='{"pairKeep":8}':只覆盖 SWAP-NEW 里坐人位的那一版(记录版本的另三家不动)。
@@ -247,25 +296,27 @@ function cutFor(r,k){
   }
   return r.tricks.length;
 }
-function fidelity(eng, r){
-  // 记录里每个 AI 座位的决策,在记录当时的真实局面上让引擎重选
+function fidelity(engIn, r){
+  // 记录里每个 AI 座位的决策,在记录当时的真实局面上让引擎重选(engIn 可以是「座位 → 引擎」的函数)
+  const engOf=typeof engIn==='function'?engIn:()=>engIn, byk={};
   let n=0,m=0,nl=0,ml=0; const st=stateOf(r,0);
   for(const t of r.tricks){
     const plays=[];
     for(const p of t.plays){
       if(p.seat!==r.human){
         let ok=false; try{
-          const cards=decide(eng,r,st,p.seat,plays);
+          const cards=decide(engOf(p.seat),r,st,p.seat,plays);
           ok=sortKey(cards.map(code))===sortKey(p.cards);
         }catch(e){ ok=false; }
         n++; if(ok) m++; if(!plays.length){ nl++; if(ok) ml++; }
+        if(NNREC){ const o=byk[kindOf(r,p.seat)]||(byk[kindOf(r,p.seat)]={n:0,m:0,nl:0,ml:0}); o.n++; if(ok) o.m++; if(!plays.length){ o.nl++; if(ok) o.ml++; } }
       }
       const cards=[]; for(const x of p.cards){ const k=st.hands[p.seat].findIndex(y=>code(y)===x); cards.push(st.hands[p.seat].splice(k,1)[0]); }
       plays.push({seat:p.seat,cards});
     }
     st.history.push(...plays);
   }
-  return {n,m,nl,ml};
+  return NNREC?{n,m,nl,ml,byk}:{n,m,nl,ml};
 }
 function humanShare(r){
   let h=0,a=0,f=0,hint=0;
@@ -283,18 +334,20 @@ function processRecord(r, byTag, selftest){
   try{
     let best=null;
     for(const c of cands){
-      const f=fidelity(getE(c.hash),r);
+      const EAc=seatEngines(r,getE(c.hash));
+      const f=fidelity(s=>EAc[s],r);
       if(!best||f.m>best.f.m) best={c,f};
     }
-    const V=getE(best.c.hash);
+    const V=getE(best.c.hash), EA=seatEngines(r,V);
     const out={id:r.id,tag,engine:best.c.hash,ncand:cands.length,fid:best.f};
+    if(NNREC) out.engines=(r.engines||[]).slice();
     const sa=stateOf(r,r.tricks.length);
     out.actual=result(r,sa.defPts,sa.buried,sa.lastWinner,sa.lastLeadSize);
-    if(!NEWONLY) out.same=playOut(r,stateOf(r,0),()=>V);
+    if(!NEWONLY) out.same=playOut(r,stateOf(r,0),s=>EA[s]);
     const pn0=HOOK?[HOOK.nnet,HOOK.nsync,HOOK.P.stat.over]:null;
-    out.new=playOut(r,stateOf(r,0),s=>s===r.human?getNew():V,HOOK?r.human:null);
+    out.new=playOut(r,stateOf(r,0),s=>s===r.human?getNew():EA[s],HOOK?r.human:null);
     if(HOOK) out.pnet={nnet:HOOK.nnet-pn0[0],nsync:HOOK.nsync-pn0[1],over:HOOK.P.stat.over-pn0[2]};
-    if(!NEWONLY) for(const k of [18,12,6]) out['p'+k]=playOut(r,stateOf(r,cutFor(r,k)),()=>V);
+    if(!NEWONLY) for(const k of [18,12,6]) out['p'+k]=playOut(r,stateOf(r,cutFor(r,k)),s=>EA[s]);
     out.ms=Date.now()-t0;
     return out;
   }finally{ restore(); }
@@ -491,12 +544,15 @@ if(require.main!==module&&!process.env.SEATSWAP_WORKER){
 if(process.env.SEATSWAP_WORKER){
   const selftest=process.env.SEATSWAP_WORKER==='self';
   const byTag=selftest?{}:buildIndex();
-  process.on('message',m=>{
-    if(m.stop) process.exit(0);
-    let out; try{ out=m.agree?agreeRecord(m.r):m.attrib?attribRecord(m.r,byTag,selftest):processRecord(m.r,byTag,selftest); }catch(e){ out={id:m.r.id,err:'引擎出错:'+(e.stack||e.message).split('\n').slice(0,2).join(' | ')}; }
-    process.send({res:out});
-  });
-  process.send({ready:1});
+  const start=()=>{
+    process.on('message',m=>{
+      if(m.stop) process.exit(0);
+      let out; try{ out=m.agree?agreeRecord(m.r):m.attrib?attribRecord(m.r,byTag,selftest):processRecord(m.r,byTag,selftest); }catch(e){ out={id:m.r.id,err:'引擎出错:'+(e.stack||e.message).split('\n').slice(0,2).join(' | ')}; }
+      process.send({res:out});
+    });
+    process.send({ready:1});
+  };
+  if(NNREC) initEngines().then(start,e=>{ console.error('装载座位引擎失败',e); process.exit(1); }); else start();
 }else{
 
 /* ---------------- 统计 ---------------- */
@@ -578,7 +634,8 @@ async function main(){
       if(r.replay){ bump('重打 / 种子开局(replay)'); continue; }
       let why=''; try{ why=verify(R,r); }catch(e){ why='重放出错'; }
       if(why){ bump('验收不过(坏局)'); continue; }
-      if((r.engines||[]).some(v=>v!=='latest')){ bump('有座位用旧引擎(engines≠latest)'); continue; }
+      if(NNREC){ const bad=(r.engines||[]).filter(v=>!REPRO.has(v)); if(bad.length){ bump('座位引擎无法复现('+[...new Set(bad)].join(',')+')'); continue; } }
+      else if((r.engines||[]).some(v=>v!=='latest')){ bump('有座位用旧引擎(engines≠latest)'); continue; }
       if((r.human??0)!==0){ bump('人不在 0 座'); continue; }
       recs.push(r);
     }
@@ -591,7 +648,7 @@ async function main(){
   const results=new Map(), wall0=Date.now();
   await new Promise(done=>{
     let next=0, alive=0;
-    const spawn=()=>{ const w=fork(__filename,argv.filter(a=>a.startsWith('--cache=')||a==='--new'||a==='--newonly'),{env:{...process.env,SEATSWAP_WORKER:selftest?'self':'1'}}); alive++;
+    const spawn=()=>{ const w=fork(__filename,argv.filter(a=>a.startsWith('--cache=')||a==='--new'||a==='--newonly'||a==='--nnrec'),{env:{...process.env,SEATSWAP_WORKER:selftest?'self':'1'}}); alive++;
       const feed=()=>{ if(next<recs.length){ w.send({r:recs[next++],attrib:ATTRIB,agree:AGREE}); } else { w.send({stop:1}); } };
       w.on('message',m=>{ if(m.ready){ feed(); return; } if(m.res){ results.set(m.res.id,m.res);
         if(results.size%10===0) process.stderr.write(`  ${results.size}/${recs.length}  ${((Date.now()-wall0)/1000).toFixed(0)}s\n`); feed(); } });
@@ -647,6 +704,18 @@ function report(recs,results,excl,wall,selftest){
 
   table(kept,'==== 全部(含托管比例高的局) ====');
   table(clean,`==== 剔除托管+照提示 > ${AUTO*100}% 的局 ====`);
+  if(NNREC){
+    const recOf=new Map(recs.map(r=>[r.id,r]));
+    // 座位引擎种类的保真度(只算进入统计的局;网络座位应 ≈100%)
+    const byk={}; for(const w of kept) for(const [k,o] of Object.entries(w.fid.byk||{})){ const a=byk[k]||(byk[k]={n:0,m:0,nl:0,ml:0,games:0}); a.n+=o.n; a.m+=o.m; a.nl+=o.nl; a.ml+=o.ml; a.games++; }
+    console.log('\n==== [--nnrec] 保真度按座位引擎种类(AI 座位 1~3 的每一手 vs 记录) ====');
+    for(const k of Object.keys(byk).sort()){ const o=byk[k], rate=o.m/o.n, net=k.startsWith('nn-');
+      console.log(`  ${k.padEnd(8)} ${String(o.games).padStart(3)} 局  ${o.m}/${o.n} = ${(100*rate).toFixed(2)}%  (领出 ${o.ml}/${o.nl} = ${(100*o.ml/Math.max(1,o.nl)).toFixed(2)}%)${net&&rate<0.97?'   ✗ 网络座位低于 97%,先查状态重建':''}`); }
+    const era=w=>eraOf(recOf.get(w.id));
+    const grp=[['(a) 引擎时代(三个 AI 座位全是 latest)',w=>era(w)==='engine'],['(b) 网络时代(任一 AI 座位是 nn-*)',w=>era(w)==='net'],['(b2) 仅历史引擎(v0.x 手选,没有 nn-*)',w=>era(w)==='hist'],['(c) 合计',()=>true]];
+    for(const [setName,set] of [['全部',kept],['剔除托管+照提示 > '+AUTO*100+'%',clean]])
+      for(const [g,f] of grp){ const rr=set.filter(f); if(rr.length) table(rr,`==== [--nnrec 分组] ${g} · ${setName} ====`); }
+  }
   const groups=(title,keyf)=>{ const g={}; for(const w of clean) (g[keyf(w)]=g[keyf(w)]||[]).push(w);
     console.log(`\n==== ${title}(剔除高托管局后) ====`);
     console.log('  '+''.padEnd(22)+VARS.map(v=>v[0].padStart(26)).join(''));
