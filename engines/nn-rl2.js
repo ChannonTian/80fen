@@ -1,5 +1,5 @@
-/* 80分 策略网络引擎 nn-rl1(权重 ai3/out/net-rl1,迭代 1105,自对弈 4500460 局)。
- * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl1.f32,首次加载约 10 MB。 */
+/* 80分 策略网络引擎 nn-rl2(权重 ai3/out/rl3/ckpt/c0773,迭代 773,自对弈 3158030 局)(出牌 + 亮主 + 扣底三个网络,13.9 MB)。
+ * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl2.f32,首次加载约 14 MB。 */
 (function(){
 'use strict';
 // ---- 极小的 CommonJS 垫片:ai3 下的模块原样打进来;fs / path 只有 Net.load 用,浏览器里不走它 ----
@@ -1214,15 +1214,404 @@ function rebuildFromView(st,view,plays,opts){
 module.exports={rebuildFromView,typeOf,tsOf};
 
 };
+__defs["cand-net"]=function(module,exports,require){
+/* ai3/cand-net.js —— 「局面 + 一组候选 → 每个候选的分」网络的无依赖前向(Float32),扣底 / 亮主两个网络共用(结构同 net.js,维数 / 缩放 / 输出个数来自 manifest)。
+ *   const net=CandNet.load('ai3/out/bury-v1');
+ *   net.scores(S,C,nc,out,out2)   S:Uint8Array(SD) 局面行;C:nc 个候选行拼接 Uint8Array(nc*CD);out:Float32Array(>=nc);out2(可选):第二个输出头(亮主:边际分)
+ * 结构:ctx=ReLU(e2·ReLU(e1·x));每个候选 h=ReLU(wa·ctx+wb·c);h=ReLU(c2·h);分=o·h(o 有 nout 行)。输入行按稀疏累加。 */
+'use strict';
+const fs=require('fs'), path=require('path');
+class CandNet{
+  constructor(man,buf){
+    const T={}; for(const t of man.tensors) T[t.name]=buf.subarray(t.offset,t.offset+t.n);
+    this.man=man; this.SD=man.SD; this.CD=man.CD; this.h1=man.h1; this.h2=man.h2; this.nout=man.nout||1;
+    const {SD,CD,h1,h2,nout}=this;
+    this.e1T=new Float32Array(SD*h1); for(let o=0;o<h1;o++) for(let i=0;i<SD;i++) this.e1T[i*h1+o]=T['e1.weight'][o*SD+i];
+    this.e1b=T['e1.bias'];
+    this.wbT=new Float32Array(CD*h2); for(let o=0;o<h2;o++) for(let i=0;i<CD;i++) this.wbT[i*h2+o]=T['wb.weight'][o*CD+i];
+    const tr=(W,o,i)=>{ const r=new Float32Array(o*i); for(let a=0;a<o;a++) for(let b=0;b<i;b++) r[b*o+a]=W[a*i+b]; return r; };
+    this.e2T=tr(T['e2.weight'],h1,h1); this.e2b=T['e2.bias'];
+    this.waT=tr(T['wa.weight'],h2,h1); this.wab=T['wa.bias'];
+    this.c2T=tr(T['c2.weight'],h2,h2); this.c2b=T['c2.bias'];
+    this.ow=T['o.weight']; this.ob=T['o.bias'];          // (nout,h2) / (nout)
+    this.a1=new Float32Array(h1); this.ctx=new Float32Array(h1); this.a=new Float32Array(h2);
+    this.h=new Float32Array(h2); this.h3=new Float32Array(h2);
+    this.ss=Float32Array.from(man.sscale); this.cs=Float32Array.from(man.cscale);
+  }
+  static load(dir){
+    const man=JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8'));
+    const raw=fs.readFileSync(path.join(dir,'weights.f32'));
+    return new CandNet(man,new Float32Array(raw.buffer,raw.byteOffset,raw.length>>2));
+  }
+  scores(S,C,nc,out,out2){
+    const {SD,CD,h1,h2,nout,e1T,e1b,e2T,e2b,waT,wab,wbT,c2T,c2b,ow,ob,a1,ctx,a,h,h3,ss,cs}=this;
+    a1.set(e1b);
+    for(let i=0;i<SD;i++){ const v=S[i]; if(v===0) continue; const x=v*ss[i], o=i*h1; for(let k=0;k<h1;k++) a1[k]+=x*e1T[o+k]; }
+    ctx.set(e2b);
+    for(let i=0;i<h1;i++){ const x=a1[i]; if(x<=0) continue; const o=i*h1; for(let k=0;k<h1;k++) ctx[k]+=x*e2T[o+k]; }
+    a.set(wab);
+    for(let i=0;i<h1;i++){ const x=ctx[i]; if(x<=0) continue; const o=i*h2; for(let k=0;k<h2;k++) a[k]+=x*waT[o+k]; }
+    for(let j=0;j<nc;j++){
+      h.set(a); const base=j*CD;
+      for(let i=0;i<CD;i++){ const v=C[base+i]; if(v===0) continue; const x=v*cs[i], o=i*h2; for(let k=0;k<h2;k++) h[k]+=x*wbT[o+k]; }
+      h3.set(c2b);
+      for(let i=0;i<h2;i++){ const x=h[i]; if(x<=0) continue; const o=i*h2; for(let k=0;k<h2;k++) h3[k]+=x*c2T[o+k]; }
+      let sc=ob[0]; for(let k=0;k<h2;k++){ const y=h3[k]; if(y>0) sc+=ow[k]*y; }
+      out[j]=sc;
+      if(nout>1&&out2){ let s2=ob[1]; for(let k=0;k<h2;k++){ const y=h3[k]; if(y>0) s2+=ow[h2+k]*y; } out2[j]=s2; }
+    }
+    return out;
+  }
+}
+module.exports=CandNet;
+
+};
+__defs["bid-feat"]=function(module,exports,require){
+/* ai3/bid-feat.js —— 亮主网络的特征(数据导出 / 训练导出 / 推理共用这一份)。
+ * 一个决策 = 引擎 aiDeclDecide 在一个调用点上的「裸判断」(不含界面的骰子):不动 / 亮哪个 / 加固。
+ *   局面 S:已发到手的牌(每门 17 维:13 个点数的张数 + 级牌张数 one-hot + 非级牌门长;大小王张数;级牌总数)、已发张数、此刻是否「到点复判」(now)、
+ *     主牌级数、双方队伍级数、各自是否撞关卡、有没有定庄 / 庄家与先手相对我的座位、当前亮主(无 / 我 / 队友 / 对手 + 强度 + 花色)、是否发生过造反。
+ *   候选:[不动] + 合法选项(D.legal():含加固项 re),每个候选:是否不动、花色 one-hot(S H D C 无主)、强度 one-hot、是否加固、是否压别人、花色是否同当前亮主、
+ *     是否「有对却亮单张」、该花色那一门的 17 维拷贝、强度比当前高几档。
+ * 花色置换增广:局面里 4 门的块、当前亮主花色 one-hot 的前 4 位、候选花色 one-hot 的前 4 位同步换位(layout() 给出下标),标签不变。
+ * 全部整数行(Uint8),反量化系数在 SSCALE / CSCALE。 */
+'use strict';
+const SUITC='SHDC', PS=17, GATES=[2,5,10,13];
+let SD=0; const SSCALE=[]; const OFF={};
+const field=(name,len,scale)=>{ OFF[name]=SD; for(let i=0;i<len;i++) SSCALE.push(scale||1); SD+=len; };
+{ OFF.suit=0; for(let s=0;s<4;s++) for(let j=0;j<PS;j++) SSCALE.push(j===16?1/12:1); SD=4*PS; }     // 4 门 × 17(最后一维是门长)
+field('bj',3); field('sj',3); field('nLevel',1,1/8);
+field('dealt',1,1/250); field('nvis',1,1/250); field('now',1);
+field('rank',13); field('myLv',13); field('oppLv',13); field('myGate',1); field('oppGate',1);
+field('dealerKnown',1); field('dealerRel',4); field('firstRel',4);
+field('curKind',4); field('curStr',4); field('curSuit',5); field('rebel',1);
+/* 候选特征版本:v2 = 32 维(纯局面);v3 = 40 维 = v2 + 引擎提示 8 维(见 ai3/bid-hints.js,rec.hints)。manifest 里 featVer 标版本,没有就是 v2。 */
+const CD2=32, CD3=40, CD=CD3;
+const CDV=ver=>ver>=3?CD3:CD2;
+const mkCScale=ver=>{ const c=new Array(CDV(ver)).fill(1); c[31]=1/250; if(ver>=3) for(const i of [32,33,37,38]) c[i]=1/40; return c; };
+const CSCALE=mkCScale(3), CSCALE2=mkCScale(2);
+const qm=x=>Math.min(250,Math.round(4*x));
+const q=x=>{ x=Math.round(x*250); return x<0?0:x>250?250:x; };
+
+/* 一个合法选项 → (花色下标 0..4, 强度, re) */
+const suitIdx=s=>s===null||s===undefined?4:SUITC.indexOf(s);
+
+/* rec:{vis:[牌种],seat,trumpRank,dealt,now,dealerKnown,dealer,first,levels,rebel,cur:{seat,suit,strength}|null,legal:[{suit,strength,re?}],gates?}
+ * 写 S(SD)和 C(nc*CD),返回候选数 nc(含「不动」,下标 0)。ver=3 时 rec.hints 必须有(见 bid-hints.js),CD=40:
+ *   32/33 = 引擎边际 m 的正 / 负部分(min(250,round(4|m|)),缩放 1/40;「不动」候选上放引擎最高分选项的边际)、34 = 是引擎最高分选项、35 = 引擎会动它(最高分且过门槛)、
+ *   36 = 引擎选这个加固、37/38 = 加固项上 asPair−asSingle 的正 / 负部分(同 32/33 口径)、39 = 引擎什么都不做(只在「不动」候选上)。 全是花色无关的维度。 */
+const CNT=new Uint8Array(54);
+function suitBlock(rec,tr,s,out,o){
+  for(let r=2;r<=14;r++) out[o+r-2]=CNT[s*13+r-2];
+  const nl=CNT[s*13+tr-2]; out[o+13+Math.min(nl,2)]=1;
+  let len=0; for(let r=2;r<=14;r++) if(r!==tr) len+=CNT[s*13+r-2];
+  out[o+16]=len;
+}
+function feat(rec,S,C,ver){
+  ver=ver||2; const CD=CDV(ver), hn=ver>=3?rec.hints:null;
+  if(ver>=3&&!hn) throw new Error('v3 特征需要 rec.hints');
+  S.fill(0,0,SD);
+  CNT.fill(0); for(const t of rec.vis) CNT[t]++;
+  const tr=rec.trumpRank, seat=rec.seat;
+  let nl=0;
+  for(let s=0;s<4;s++){ suitBlock(rec,tr,s,S,s*PS); nl+=CNT[s*13+tr-2]; }
+  S[OFF.bj+Math.min(CNT[53],2)]=1; S[OFF.sj+Math.min(CNT[52],2)]=1; S[OFF.nLevel]=nl;
+  S[OFF.dealt]=q(rec.dealt/100); S[OFF.nvis]=q(rec.vis.length/25); S[OFF.now]=rec.now?1:0;
+  S[OFF.rank+tr-2]=1;
+  const lv=rec.levels, my=lv[seat&1], op=lv[1-(seat&1)], gates=rec.gates||GATES;
+  S[OFF.myLv+my-2]=1; S[OFF.oppLv+op-2]=1; S[OFF.myGate]=gates.includes(my)?1:0; S[OFF.oppGate]=gates.includes(op)?1:0;
+  S[OFF.dealerKnown]=rec.dealerKnown?1:0;
+  if(rec.dealerKnown&&rec.dealer>=0) S[OFF.dealerRel+((rec.dealer-seat)&3)]=1;
+  S[OFF.firstRel+((rec.first-seat)&3)]=1;
+  const cur=rec.cur;
+  if(!cur) S[OFF.curKind]=1;
+  else{ S[OFF.curKind+(cur.seat===seat?1:cur.seat%2===seat%2?2:3)]=1; S[OFF.curStr+cur.strength-1]=1; S[OFF.curSuit+suitIdx(cur.suit)]=1; }
+  S[OFF.rebel]=rec.rebel?1:0;
+  // 候选:0 = 不动
+  let nc=1; C.fill(0,0,CD); C[0]=1;
+  if(hn){
+    const mt=hn.top>=0?hn.m[hn.top]:0; C[32]=qm(Math.max(0,mt)); C[33]=qm(Math.max(0,-mt));
+    C[39]=(hn.reIdx<0&&!(hn.top>=0&&hn.pass))?1:0;
+  }
+  for(const o of rec.legal){
+    const b=nc*CD, si=suitIdx(o.suit); C.fill(0,b,b+CD);
+    C[b+1+si]=1; C[b+6+o.strength-1]=1;
+    const re=o.re?1:0; C[b+10]=re;
+    C[b+11]=(cur&&!re&&cur.seat!==seat)?1:0;
+    C[b+12]=(cur&&si===suitIdx(cur.suit))?1:0;
+    const n=si<4?CNT[si*13+tr-2]:0;
+    C[b+13]=(o.strength===1&&n>=2)?1:0;
+    if(si<4) for(let j=0;j<PS;j++) C[b+14+j]=S[si*PS+j];
+    C[b+31]=q(Math.max(0,o.strength-(cur?cur.strength:0))/4);
+    if(hn){
+      const li=nc-1;
+      if(re){ C[b+36]=hn.reIdx===li?1:0; C[b+37]=qm(Math.max(0,hn.rm)); C[b+38]=qm(Math.max(0,-hn.rm)); }
+      else{ const m=hn.m[li]; C[b+32]=qm(Math.max(0,m)); C[b+33]=qm(Math.max(0,-m)); C[b+34]=hn.top===li?1:0; C[b+35]=(hn.top===li&&hn.pass)?1:0; }
+    }
+    nc++;
+  }
+  return nc;
+}
+/* 增广用下标:SPERM[π] 把局面行换位(新[j]=旧[SIDX[π][j]]),CPERM[π] 同理。π = 花色置换(旧花色 s → 新花色 π[s]) */
+function layout(ver){
+  const CD=CDV(ver||3);
+  const perms=[]; (function gen(a,rest){ if(!rest.length){ perms.push(a.slice()); return; } for(let i=0;i<rest.length;i++) gen(a.concat(rest[i]),rest.filter((_,k)=>k!==i)); })([],[0,1,2,3]);
+  const sidx=perms.map(p=>{ const idx=[...Array(SD).keys()];
+    for(let s=0;s<4;s++){ for(let j=0;j<PS;j++) idx[p[s]*PS+j]=s*PS+j; idx[OFF.curSuit+p[s]]=OFF.curSuit+s; } return idx; });
+  const cidx=perms.map(p=>{ const idx=[...Array(CD).keys()]; for(let s=0;s<4;s++) idx[1+p[s]]=1+s; return idx; });
+  return {SD,CD,perms,sidx,cidx};
+}
+module.exports={SD,CD,CD2,CD3,CDV,PS,OFF,SSCALE:Float32Array.from(SSCALE),CSCALE:Float32Array.from(CSCALE),CSCALE2:Float32Array.from(CSCALE2),mkCScale,feat,layout,GATES,suitIdx,SUITC};
+
+};
+__defs["bid-hints"]=function(module,exports,require){
+/* ai3/bid-hints.js —— 引擎自己对每个合法选项的判断(亮主网络 v3 的候选特征)。
+ *   const {pre,h}=BH.engineHints(E,D,legal);
+ *   pre = 与 opening.js enginePre(E,D) 逐字相同的裸判断 {re,d:{opt,margin,pass}|null}(同一套引擎函数,没有重写公式);
+ *   h   = {m:[每个 legal 选项的边际 m_o = scoreDeclOption(D,o).score − base − th(加固项为 0)],  量化到 1/16
+ *          top:引擎最高分选项在 legal 里的下标(没有非加固选项 → -1),
+ *          pass:top 的边际 ≥ 0(= aiDeclDecide 的 pass,用精确值判,不看量化后的数),
+ *          reIdx:引擎选加固的那个 legal 下标(asPair>asSingle),否则 -1,
+ *          hasRe:此刻能加固(canReinforce2),
+ *          rm:asPair − asSingle(量化到 1/16;不能加固时 0)}
+ * legal = D.legal()(opening.js:加固项在最前,其后是 declOptions(+王对)里压得过的,顺序与 aiDeclDecide 的 legal 一致)。
+ * 引擎自己的 legal(含 hasPair 标记)用同样的函数重建,按顺序一一对应。base / th 取自 aiDeclDecide 的返回(baseline / threshold),不重算。 */
+'use strict';
+const Q=16, QMAX=32000;
+const qz=x=>Math.max(-QMAX,Math.min(QMAX,Math.round(x*Q)))/Q;
+function engineHints(E,D,legal){
+  let re=null, hasRe=false, rm=0, reIdx=-1;
+  if(E.canReinforce2(D.curDecl,D.seat,D.vis,D.trumpRank,D.rebelHappened)){
+    hasRe=true;
+    const asPair=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:2}).score;
+    const asSingle=E.scoreDeclOption(D,{suit:D.curDecl.suit,strength:1,hasPair:true}).score;
+    rm=qz(asPair-asSingle);
+    if(asPair>asSingle) re={suit:D.curDecl.suit,strength:2};
+  }
+  const d=E.aiDeclDecide(D);
+  const pre={re,d:d?{opt:d.opt,margin:d.score-d.threshold,pass:d.pass}:null};
+  const m=new Array(legal.length).fill(0);
+  let top=-1;
+  const nre=legal.length&&legal[0].re?1:0;
+  if(nre&&re) reIdx=0;
+  if(d){
+    const cands=[...E.declOptions(D.vis,D.trumpRank)], jp=E.jokerPairOf(D.vis); if(jp) cands.push(jp);
+    const eo=cands.filter(o=>E.canOverride(D.curDecl,o,D.seat));
+    if(eo.length!==legal.length-nre) throw new Error('bid-hints: 引擎选项数与 legal 不一致');
+    const dm=d.score-d.threshold;
+    for(let i=0;i<eo.length;i++){
+      const o=eo[i], li=nre+i;
+      if(o.suit!==legal[li].suit||o.strength!==legal[li].strength) throw new Error('bid-hints: 选项顺序与 legal 不一致');
+      const isTop=o.suit===d.opt.suit&&o.strength===d.opt.strength&&!!o.hasPair===!!d.opt.hasPair;
+      if(isTop) top=li;
+      m[li]=isTop?dm:(eo.length===1?dm:E.scoreDeclOption(D,o).score-d.baseline-d.threshold);
+    }
+    for(let i=0;i<m.length;i++) if(!(nre&&i===0)) m[i]=qz(m[i]);
+    if(top<0) throw new Error('bid-hints: 找不到引擎最高分选项');
+  }
+  const h={m,top,pass:!!(d&&d.pass),reIdx,hasRe,rm};
+  return {pre,h};
+}
+/* 校验:hints 与 enginePre 逐项一致(给检查脚本用)。返回错误描述或 null。 */
+function check(E,D,legal,enginePre){
+  const A=enginePre(E,D), {pre,h}=engineHints(E,D,legal);
+  const same=(a,b)=>(!a&&!b)||(a&&b&&a.suit===b.suit&&a.strength===b.strength);
+  if(!same(A.re,pre.re)) return 're 不一致';
+  if(!A.d!==!pre.d) return 'd 有无不一致';
+  if(A.d){ if(!same(A.d.opt,pre.d.opt)||A.d.pass!==pre.d.pass||A.d.margin!==pre.d.margin) return 'd 不一致';
+    if(h.top<0||!same(legal[h.top],A.d.opt)) return 'top 不是引擎选项';
+    if(h.pass!==A.d.pass) return 'pass 不一致';
+    // top 的量化边际必须是所有选项里最大的(并列允许),符号与 pass 一致
+    const mt=h.m[h.top]; for(let i=0;i<h.m.length;i++) if(!(legal[i].re)&&h.m[i]>mt+1e-9) return '有选项边际高于 top';
+    if(A.d.pass&&mt<-0.0625-1e-9) return 'pass 但边际为负'; if(!A.d.pass&&mt>0.0625+1e-9) return '不动但边际为正'; }
+  if(h.reIdx>=0!==!!A.re) return 'reIdx 与 re 不一致';
+  return null;
+}
+module.exports={engineHints,check,Q};
+
+};
+__defs["bid-policy"]=function(module,exports,require){
+/* ai3/bid-policy.js —— 亮主策略:替换引擎 aiDeclDecide 的「裸判断」(不含界面的骰子;骰子由环境在决策器之后加,见 opening.js applyDice)。
+ *   const P=new BidPolicy(CandNet.load(dir),rng);
+ *   const r=P.decide(D,{sample:false});        // D = opening.js 给决策器的上下文(vis 牌对象、seat、trumpRank、curDecl、dealerKnown、dealer、firstTaker、levels、gates、rebelHappened、dealt、now、legal())
+ *   r = {opt, pass, re, margin, score, threshold, logp, chosen, nc, feat}
+ *     · opt:选中的选项 {suit,strength[,hasPair]}(不动时 = 分最高的非「不动」候选,同 aiDeclDecide 在 pass=false 时仍返回 opt;没有合法选项时 null);
+ *     · pass:要不要动(= 选中的不是「不动」);re:选中的是加固项(此时 opt = {suit,strength:2});
+ *     · margin:边际头预测的 score−threshold(≥0,环境用它算 0.45+margin/40 的骰子);score / threshold 为兼容 aiDeclDecide 的形状(score = margin,threshold = 0;不动时 margin = −1);
+ *     · logp:选中候选的对数概率(softmax 在 [不动, ...合法选项] 上;没有合法选项时 0、不前向);feat = {S,C,nc,chosen}(PPO 学习器重算 logp 用;legal 为空时 null)。
+ *   decideRec(rec,opts):同上,rec 是 bid-feat.js 的记录形状(评估 / 数据回放用)。
+ * v3 另返回 hints(= rec.hints:引擎对每个合法选项的边际 m、top、pass …,见 bid-hints.js),RL 环境用它做骰子的边际(与权重无关)。
+ * 特征版本取自 manifest.featVer(没有 = 2 = 纯局面候选特征,CD=32);v3(CD=40)的候选带引擎提示(ai3/bid-hints.js),
+ * 所以 v3 的构造要给 E(块① 导出),decide(D) 里现算;decideRec(rec) 用 rec.hints(数据记录里带着)。
+ *   const P=BidPolicy.load(dir,E,rng) */
+'use strict';
+const BF=require('./bid-feat.js'), BH=require('./bid-hints.js');
+class BidPolicy{
+  static load(dir,E,rng){ return new BidPolicy(require('./cand-net.js').load(dir),rng,E); }
+  constructor(net,rng,E){
+    const ver=(net.man&&net.man.featVer)||2, CD=BF.CDV(ver);
+    if(net.SD!==BF.SD||net.CD!==CD) throw new Error('亮主网络维数与 bid-feat.js 不一致');
+    if(ver>=3&&!E) throw new Error('亮主网络 v3 需要引擎 E(算引擎提示)');
+    this.net=net; this.rng=rng||Math.random; this.ver=ver; this.CD=CD; this.E=E||null;
+    this.S=new Uint8Array(BF.SD); this.C=new Uint8Array(32*CD); this.sc=new Float32Array(32); this.mg=new Float32Array(32);
+  }
+  decide(D,opts){
+    const legal=D.legal();
+    const hints=this.ver>=3&&legal.length?BH.engineHints(this.E,D,legal).h:undefined;
+    return this.decideRec({hints,vis:D.vis.map(c=>c.id%54),seat:D.seat,trumpRank:D.trumpRank,dealt:D.dealt,now:D.now,dealerKnown:D.dealerKnown,dealer:D.dealer,
+      first:D.firstTaker,levels:D.levels,rebel:D.rebelHappened,cur:D.curDecl,legal,gates:D.gates},opts);
+  }
+  decideRec(rec,opts){
+    const legal=rec.legal, sample=!!(opts&&opts.sample);
+    if(!legal.length) return {opt:null,pass:false,re:false,margin:-1,score:-1,threshold:0,logp:0,chosen:0,nc:1,feat:null};
+    const {S,C,sc,mg}=this, nc=BF.feat(rec,S,C,this.ver);
+    this.net.scores(S,C,nc,sc,mg);
+    let m=-Infinity; for(let i=0;i<nc;i++) if(sc[i]>m) m=sc[i];
+    let z=0; for(let i=0;i<nc;i++) z+=Math.exp(sc[i]-m);
+    let ch=0;
+    if(sample){ let r=this.rng()*z; ch=nc-1; for(let i=0;i<nc;i++){ r-=Math.exp(sc[i]-m); if(r<0){ ch=i; break; } } }
+    else for(let i=1;i<nc;i++) if(sc[i]>sc[ch]) ch=i;
+    const logp=sc[ch]-m-Math.log(z);
+    let top=ch; if(top===0){ top=1; for(let i=2;i<nc;i++) if(sc[i]>sc[top]) top=i; }
+    const o=legal[top-1], opt={suit:o.suit,strength:o.strength};
+    if(o.strength===1&&!o.re){ let n=0; for(const t of rec.vis) if(t<52&&(t/13|0)===BF.suitIdx(o.suit)&&t%13+2===rec.trumpRank) n++; if(n>=2) opt.hasPair=true; }
+    const pass=ch>0, margin=pass?Math.min(40,Math.max(0,mg[ch]*10)):-1;
+    return {opt,pass,re:pass&&!!o.re,margin,score:margin,threshold:0,logp,chosen:ch,nc,hints:rec.hints,feat:{S:Uint8Array.from(S),C:Uint8Array.from(C.subarray(0,nc*this.CD)),nc,chosen:ch}};
+  }
+}
+module.exports=BidPolicy;
+
+};
+__defs["bury-feat"]=function(module,exports,require){
+/* ai3/bury-feat.js —— 扣底网络的特征(数据导出 / 训练导出 / 推理共用这一份)。
+ * 一次扣底 = 庄家 33 张里逐张挑 8 张(自回归 8 步)。每一步:
+ *   局面 S(SD 维):手里 33 张按「相对主」的牌槽(feat.js slotTab:有主时主花色排第一,其余按 S H D C;牌槽 54 = 4 门 × 12 + 4 个级牌槽 + 小王 + 大王)的张数 H、
+ *     已挑的张数 X、级数 one-hot、无主标志、已挑几张 one-hot、5 个有效花色组(4 门 + 主)各自的剩余张数 / 剩余分 / 原始张数 / 原始分;
+ *   候选 = 还剩的**不同牌种**(牌槽升序),每个 CD 维:牌槽 one-hot + 剩几张 + 原本是不是一对 + 是否已挑过 + 是否主 + 分 + 所在组的剩余 / 原始张数 + 组剩余分 +
+ *     组内大小位置 + 组内比它大 / 小的剩余张数 + 是不是组内最大 + 「埋完它这门就断」+ 相邻对子数。
+ * 全部整数行(Uint8),每维的反量化系数在 SSCALE / CSCALE。无主时 4 门平权(组 0..3),有主时组 0 空(主花色并进主组 4)。 */
+'use strict';
+const F=require('./feat.js');
+const SUITC='SHDC';
+const O_H=0, O_X=54, O_LV=108, O_NT=121, O_K=122, O_GL=130, O_GP=135, O_GL0=140, O_GP0=145, SD=150, CD=69;
+const SSCALE=new Float32Array(SD).fill(1), CSCALE=new Float32Array(CD).fill(1);
+for(let i=0;i<5;i++){ SSCALE[O_GL+i]=1/12; SSCALE[O_GL0+i]=1/12; SSCALE[O_GP+i]=1/30; SSCALE[O_GP0+i]=1/30; }
+CSCALE[59]=1/10; CSCALE[60]=1/12; CSCALE[61]=1/12; CSCALE[62]=1/30; CSCALE[63]=1/15; CSCALE[64]=1/12; CSCALE[65]=1/12;
+
+/* 牌槽 → 有效花色组(0..3 门,4 主)/ 组内大小位次。两种形状:有主(T)/ 无主(N) */
+const SHAPE=[null,null];
+function shape(nt){
+  let s=SHAPE[nt?1:0]; if(s) return s;
+  const gid=new Uint8Array(54), pw=new Uint8Array(54), grp=[[],[],[],[],[]];
+  for(let sl=0;sl<54;sl++){
+    let g, p;
+    if(sl<48){ const c=(sl/12)|0; p=sl%12; g=(!nt&&c===0)?4:c; }
+    else if(sl<52){ g=4; p=(!nt&&sl===48)?13:12; }
+    else { g=4; p=sl===52?14:15; }
+    gid[sl]=g; pw[sl]=p; grp[g].push(sl);
+  }
+  s={gid,pw,grp}; SHAPE[nt?1:0]=s; return s;
+}
+const INV=new Map();
+function inverse(ts,level){
+  const key=ts*16+level; let t=INV.get(key); if(t) return t;
+  const slot=F.slotTab(ts,level).slot; t=new Uint8Array(54); for(let ty=0;ty<54;ty++) t[slot[ty]]=ty;
+  INV.set(key,t); return t;
+}
+
+/* 一次扣底的上下文。types:33 张的牌种(id%54);ts:0..3 = SHDC,4 = 无主;level:主牌级数(2..14) */
+function mkCtx(types,ts,level){
+  const tab=F.slotTab(ts,level), nt=ts>=4, sh=shape(nt);
+  const H=new Uint8Array(54), X=new Uint8Array(54);
+  for(const t of types) H[tab.slot[t]]++;
+  const c={ts,level,nt,tab,sh,pts:tab.pts,inv:inverse(ts,level),H,X,k:0,cslot:new Uint8Array(54),
+    gl0:new Uint8Array(5),gp0:new Uint8Array(5)};
+  for(let sl=0;sl<54;sl++) if(H[sl]){ const g=sh.gid[sl]; c.gl0[g]+=H[sl]; c.gp0[g]+=H[sl]*tab.pts[sl]; }
+  return c;
+}
+/* 当前一步的局面行 S(SD)+ 候选行 C(nc*CD)。返回候选数 nc,候选的牌槽在 c.cslot[0..nc) */
+function step(c,S,C){
+  const {H,X,sh,pts,gl0,gp0}=c, gid=sh.gid, pw=sh.pw;
+  S.fill(0,0,SD);
+  const gl=[0,0,0,0,0], gp=[0,0,0,0,0], R=new Uint8Array(54);
+  for(let sl=0;sl<54;sl++){ S[O_H+sl]=H[sl]; S[O_X+sl]=X[sl]; const r=H[sl]-X[sl]; R[sl]=r; if(r){ gl[gid[sl]]+=r; gp[gid[sl]]+=r*pts[sl]; } }
+  S[O_LV+c.level-2]=1; S[O_NT]=c.nt?1:0; S[O_K+Math.min(c.k,7)]=1;
+  for(let g=0;g<5;g++){ S[O_GL+g]=gl[g]; S[O_GP+g]=gp[g]; S[O_GL0+g]=gl0[g]; S[O_GP0+g]=gp0[g]; }
+  let nc=0;
+  for(let sl=0;sl<54;sl++){
+    const r=R[sl]; if(!r) continue;
+    const o=nc*CD, g=gid[sl], p=pw[sl];
+    C.fill(0,o,o+CD);
+    C[o+sl]=1; C[o+53+r]=1;                          // 54:r==1  55:r==2
+    C[o+56]=H[sl]===2?1:0; C[o+57]=X[sl]; C[o+58]=g===4?1:0; C[o+59]=pts[sl];
+    C[o+60]=gl[g]; C[o+61]=gl0[g]; C[o+62]=gp[g]; C[o+63]=p;
+    let hi=0, lo=0;
+    for(const u of sh.grp[g]){ const ru=R[u]; if(!ru||u===sl) continue; if(pw[u]>p) hi+=ru; else if(pw[u]<p) lo+=ru; }
+    C[o+64]=hi; C[o+65]=lo; C[o+66]=hi===0?1:0; C[o+67]=gl[g]===r?1:0;
+    if(g<4&&H[sl]===2){ let a=0; if(sl>0&&gid[sl-1]===g&&H[sl-1]===2) a++; if(sl<53&&gid[sl+1]===g&&H[sl+1]===2) a++; C[o+68]=a; }
+    c.cslot[nc++]=sl;
+  }
+  return nc;
+}
+/* 选了第 i 个候选(牌槽 cslot[i]) */
+function take(c,i){ c.X[c.cslot[i]]++; c.k++; }
+
+module.exports={SD,CD,SSCALE,CSCALE,mkCtx,step,take,shape,inverse,SUITC};
+
+};
+__defs["bury-policy"]=function(module,exports,require){
+/* ai3/bury-policy.js —— 扣底策略:33 张里逐张挑 8 张(自回归,每步在「还剩的不同牌种」上 softmax)。
+ *   const P=new BuryPolicy(CandNet.load(dir),rng);
+ *   const r=P.choose(hand33,trump,ctx,{sample:false});   // hand33:牌对象({id,...})33 张;trump:{suit|null,rank};ctx 目前不用(留给以后加级数 / 关卡)
+ *   r = {cards: 8 张牌对象(都在 hand33 里、互不相同), logp: 8 步对数概率之和, types: 8 个牌种(按挑的先后),
+ *        steps: [{S:Uint8Array(SD),C:Uint8Array(nc*CD),nc,chosen,logp}] —— 每步的特征行和选了第几个候选,PPO 学习器可据此重算 logp}
+ * sample=false 取 argmax;sample=true 按 softmax 采样(用 P.rng)。record:false 不拷贝每步特征(省一点分配)。 */
+'use strict';
+const BF=require('./bury-feat.js');
+const SUITC='SHDC', NMAX=64;
+class BuryPolicy{
+  constructor(net,rng){
+    if(net.SD!==BF.SD||net.CD!==BF.CD) throw new Error('扣底网络维数与 bury-feat.js 不一致');
+    this.net=net; this.rng=rng||Math.random;
+    this.S=new Uint8Array(BF.SD); this.C=new Uint8Array(NMAX*BF.CD); this.sc=new Float32Array(NMAX);
+  }
+  choose(hand,trump,ctx,opts){
+    const sample=!!(opts&&opts.sample), record=!(opts&&opts.record===false), n=8;
+    const types=hand.map(c=>c.id%54), ts=trump.suit?SUITC.indexOf(trump.suit):4;
+    const bc=BF.mkCtx(types,ts,trump.rank), S=this.S, C=this.C, sc=this.sc, steps=record?[]:null;
+    let logp=0; const outTypes=[];
+    for(let k=0;k<n;k++){
+      const nc=BF.step(bc,S,C);
+      this.net.scores(S,C,nc,sc);
+      let m=-Infinity; for(let i=0;i<nc;i++) if(sc[i]>m) m=sc[i];
+      let z=0; for(let i=0;i<nc;i++) z+=Math.exp(sc[i]-m);
+      let ch=0;
+      if(sample){ let r=this.rng()*z; ch=nc-1; for(let i=0;i<nc;i++){ r-=Math.exp(sc[i]-m); if(r<0){ ch=i; break; } } }
+      else for(let i=1;i<nc;i++) if(sc[i]>sc[ch]) ch=i;
+      const lp=sc[ch]-m-Math.log(z); logp+=lp;
+      if(record) steps.push({S:Uint8Array.from(S),C:Uint8Array.from(C.subarray(0,nc*BF.CD)),nc,chosen:ch,logp:lp});
+      outTypes.push(bc.inv[bc.cslot[ch]]);
+      BF.take(bc,ch);
+    }
+    const used=new Set(), cards=[];
+    for(const t of outTypes){ const c=hand.find(x=>x.id%54===t&&!used.has(x.id)); used.add(c.id); cards.push(c); }
+    return {cards,logp,types:outTypes,steps};
+  }
+}
+module.exports=BuryPolicy;
+
+};
 var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('view-state');
+var CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');
 
 // ---- 适配层 ----
-var NAME="nn-rl1";
-var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1}]};
-var META={"iter":1105,"games":4500460};
+var NAME="nn-rl2";
+var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1}],"tau":1};
+var META={"iter":773,"games":3158030,"final":true};
+var TRI={"play":{"off":0,"len":10176516},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":10176516,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":12351500,"len":2220036},"total":14571536};
 var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
-var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META};
+var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
 function base(){ var b=window.__CUR_ENGINE; if(!b) throw new Error('nn 引擎:页面没有设置 window.__CUR_ENGINE'); return b; }
 function fallback(reason){
@@ -1265,10 +1654,76 @@ function decide(view,plays,isLead,fb){
 function aiChooseLead(view){ return decide(view,[],true,function(){ return base().aiChooseLead(view); }); }
 function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }
 
+// ---- 三件套:亮主网络 declPre / 扣底网络 aiDiscard(照 ai3/open-net.js;骰子由页面掷,见 80fen-test.html aiDeclThink)----
+var bidPol=null, buryPol=null, hintMargin=false;
+var EB={};   // 亮主网络要的引擎函数(bid-hints / bid-policy 用),每次现取页面当前的内置引擎
+['canReinforce2','scoreDeclOption','aiDeclDecide','declOptions','jokerPairOf','canOverride'].forEach(function(k){
+  EB[k]=function(){ var b=base(); return b[k].apply(b,arguments); };
+});
+function openFallback(reason){
+  stat.openFallback++; stat.openSkips[reason]=(stat.openSkips[reason]||0)+1;
+  if(!warned['o:'+reason]){ warned['o:'+reason]=1; console.warn('[nn 引擎] 亮主交还内置引擎:'+reason); }
+}
+// 此刻真拿得出且压得过的选项,加固项在最前(同 ai3/opening.js mkD.legal)
+function mkLegal(D){
+  var b=base(), out=[], cur=D.curDecl;
+  if(b.canReinforce2(cur,D.seat,D.vis,D.trumpRank,D.rebelHappened)) out.push({suit:cur.suit,strength:2,re:1});
+  var c=Array.from(b.declOptions(D.vis,D.trumpRank)), jp=b.jokerPairOf(D.vis); if(jp) c.push(jp);
+  for(var i=0;i<c.length;i++) if(b.canOverride(cur,c[i],D.seat)) out.push({suit:c[i].suit,strength:c[i].strength});
+  return out;
+}
+// 内置引擎对这一刻的「裸判断」(同 ai3/opening.js enginePre):亮主网络没就绪 / 出异常时用
+function basePre(D){
+  var b=base(), re=null;
+  if(b.canReinforce2(D.curDecl,D.seat,D.vis,D.trumpRank,D.rebelHappened)){
+    var asPair=b.scoreDeclOption(D,{suit:D.curDecl.suit,strength:2}).score;
+    var asSingle=b.scoreDeclOption(D,{suit:D.curDecl.suit,strength:1,hasPair:true}).score;
+    if(asPair>asSingle) re={suit:D.curDecl.suit,strength:2};
+  }
+  var d=b.aiDeclDecide(D);
+  return {re:re,d:d?{opt:d.opt,margin:d.score-d.threshold,pass:d.pass}:null};
+}
+// 亮主:返回 {re,d}(还没掷骰子;页面按 ai3/opening.js applyDice 的语义掷)。没有合法选项 → {re:null,d:null}(不前向)
+function declPre(ctx){
+  var t0=now(); stat.bid++;
+  try{
+    if(!bidPol) throw new Error('亮主网络未就绪');
+    var D=Object.assign({},ctx), legal=mkLegal(D);
+    if(!legal.length) return {re:null,d:null};
+    stat.bidNet++;
+    D.legal=function(){ return legal; };
+    var r=bidPol.decide(D,{sample:false}), pre={re:null,d:null};
+    if(r.pass){
+      if(r.re) pre.re={suit:r.opt.suit,strength:2};
+      else pre.d={opt:r.opt,margin:hintMargin&&r.hints?Math.max(0,r.hints.m[r.chosen-1]):r.margin,pass:true};
+    }
+    return pre;
+  }catch(e){
+    openFallback('异常:'+(e&&e.message||e));
+    return basePre(ctx);
+  }finally{ stat.bidMs+=now()-t0; }
+}
+// 扣底:网络逐张挑 8 张;不是 hand 里 8 张互不相同的牌就交还内置引擎
+function aiDiscard(hand,trump,opt){
+  var t0=now(); stat.bury++;
+  try{
+    if(!buryPol) throw new Error('扣底网络未就绪');
+    var r=buryPol.choose(hand,trump,null,{sample:false,record:false}), cs=r&&r.cards;
+    if(!cs||cs.length!==8) throw new Error('没给出 8 张');
+    for(var i=0;i<8;i++){ if(hand.indexOf(cs[i])<0||cs.indexOf(cs[i])!==i) throw new Error('牌不在手里或重复'); }
+    return cs;
+  }catch(e){
+    stat.buryFallback++;
+    if(!warned['b']){ warned['b']=1; console.warn('[nn 引擎] 扣底交还内置引擎:'+(e&&e.message||e)); }
+    return base().aiDiscard(hand,trump,opt);
+  }finally{ stat.buryMs+=now()-t0; }
+}
+
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
-  aiDiscard:function(){ var b=base(); return b.aiDiscard.apply(b,arguments); },
+  aiDiscard:aiDiscard,
+  declPre:declPre,
   get AIP(){ return base().AIP; },
   stat:stat};
 
@@ -1277,10 +1732,12 @@ var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   if(!r.ok) throw new Error('权重请求失败 '+(r.status||''));
   return r.arrayBuffer();
 }).then(function(ab){
-  var want=0; MAN.tensors.forEach(function(t){ want+=4*t.n; });
-  if(ab.byteLength!==want) throw new Error('权重长度 '+ab.byteLength+' ≠ '+want);
-  P=new NetPolicy(new Net(MAN,new Float32Array(ab)),K.makeRng(1));
+  if(ab.byteLength!==TRI.total) throw new Error('权重长度 '+ab.byteLength+' ≠ '+TRI.total);
+  P=new NetPolicy(new Net(MAN,new Float32Array(ab,TRI.play.off,TRI.play.len>>2)),K.makeRng(1));
   stat.policy=P.stat;
+  hintMargin=TRI.bid.man.marginSrc==='hints';
+  bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
+  buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));
   (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;
 });
 pr.catch(function(){});   // 页面那边会处理失败;这里挂一个空处理,免得没人接时报 unhandledrejection

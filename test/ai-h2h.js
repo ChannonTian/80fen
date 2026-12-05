@@ -63,16 +63,35 @@ function kSync(cards,isLead){          // 把这一手(已过 checkThrow / 合�
 }
 const tkey=cards=>cards.map(c=>c.id%54).sort((a,b)=>a-b).join(',');
 
+/* OPEN=real:用真实开局(ai3/opening.js,界面语义:切牌定先 / 逐张发牌边发边亮 / 反主 / 低分造反(可重发)/ 拿底扣底)代替下面的简化开局。
+ * 每座位按自己那一份 build 的引擎做亮主 / 造反 / 扣底决策(和 aiDiscard 按座位分派同一个做法);整场状态 M 按种子从
+ * ai3/opening-m.json 的池子里抽(同一个种子 → 同一个 M、同一副牌;交换阵营只换决策者)。LEVEL=n 把两队级数都钉成 n。
+ * OPENRB=off|redeal|scramble 造反规则(默认 scramble)。不设 OPEN 则下面全部不执行,输出与改动前逐字相同。 */
+const OPEN_REAL=process.env.OPEN==='real';
+let OPENM=null; const DECS=new Map();
+if(OPEN_REAL) OPENM=require('../ai3/opening.js');
+/* PBURY=<目录> / PBID=<目录>(只在 OPEN=real 下有意义,只换新版这一方):扣底 / 亮主由 ai3 的模仿网络决定(argmax),另一件仍是引擎;造反仍是引擎。
+ * 亮主网络只替换 aiDeclDecide 的「裸判断」,骰子仍由环境掷(ai3/open-net.js)。不设则下面全部不执行,输出与改动前逐字相同。 */
+let NETDEC=null;
+if(OPEN_REAL&&(process.env.PBURY||process.env.PBID)) NETDEC=require('../ai3/open-net.js').netDeciders(NEW,{buryDir:process.env.PBURY,bidDir:process.env.PBID});
+const decOf=b=>{ if(NETDEC&&b===NEW) return NETDEC; let d=DECS.get(b); if(!d){ d=OPENM.engineDecider(b,'ui'); DECS.set(b,d); } return d; };
+
 function playRound(seed, aiOf){
+  let hands,trump,declSeat,curDecl,buried,rand,declLog=null;
+  if(OPEN_REAL){
+    const M=OPENM.sampleMatch(E.rng(seed*31+7));
+    if(process.env.LEVEL) M.levels=[+process.env.LEVEL,+process.env.LEVEL];
+    const op=OPENM.run(E,seed,M,{deciders:s=>decOf(aiOf(s)),fullRebel:process.env.OPENRB||'scramble'});
+    ({hands,trump,declSeat,curDecl,buried,rand}=op); declLog=op.declLog;
+  }else{
   const {first}=E.cutForFirst(seed);
-  const {hands,kitty}=E.dealRound(seed,first);
-  let best=null, declSeat=-1;
+  const dl=E.dealRound(seed,first); hands=dl.hands; const kitty=dl.kitty;
+  let best=null; declSeat=-1;
   for(let s=0;s<4;s++){
     const o=E.declOptions(hands[s],E.RULES.levelStart)[0];
     if(o&&(!best||o.strength>best.strength)){best=o;declSeat=s;}
   }
-  const rand=E.rng(seed^0x9e3779b9);
-  let trump;
+  rand=E.rng(seed^0x9e3779b9);
   if(!best){trump={suit:null,rank:E.RULES.levelStart};declSeat=first;}
   else{
     trump={suit:best.suit,rank:E.RULES.levelStart};
@@ -82,11 +101,12 @@ function playRound(seed, aiOf){
     }
   }
   // 亮主信息也进 view(裁判和界面都给;egDeclKnown 靠它把亮主者的级牌钉在他手里)
-  const curDecl=!best?null:{seat:declSeat,suit:trump.suit,
+  curDecl=!best?null:{seat:declSeat,suit:trump.suit,
     strength:trump.suit?best.strength:(E.jokerPairOf(hands[declSeat])||{strength:3}).strength};
   hands[declSeat].push(...kitty);
-  const buried=aiOf(declSeat).aiDiscard(hands[declSeat],trump);
+  buried=aiOf(declSeat).aiDiscard(hands[declSeat],trump);
   buried.forEach(c=>E.removeCard(hands[declSeat],c));
+  }
   const declTeam=declSeat%2, history=[];
   if(NETP) KERN.reset(KST,hands.map(h=>h.map(c=>c.id%54)),buried.map(c=>c.id%54),trump.suit?'SHDC'.indexOf(trump.suit):4,trump.rank,declSeat);
   let leader=declSeat, defPoints=0, lastWinner=declSeat, lastLeadSize=1, tricks=0;
@@ -96,6 +116,7 @@ function playRound(seed, aiOf){
       const seat=(leader+i)%4;
       const view={seat,hand:hands[seat],trump,declSeat,history:[...history,...plays],
                   buriedKnown:seat===declSeat?buried:[],curDecl};
+      if(declLog){ view.decl=curDecl; view.declLog=declLog; }     // 界面的 viewFor 另带这两个(OPEN=real 才给)
       let cards;
       const useNet=NETP&&aiOf(seat)===NEW&&!(EARLY&&hands[seat].length<=12);
       if(i===0){
@@ -212,6 +233,7 @@ console.log(`    跳级(本局升 ≥2 级)  新版 ${jumpNew} 次 / 旧版 ${ju
 console.log(`  新版坐庄丢掉最后一墩 ${(100*lostNew/nNew).toFixed(1)}%  (${lostNew}/${nNew})`);
 console.log(`  旧版坐庄丢掉最后一墩 ${(100*lostOld/nOld).toFixed(1)}%  (${lostOld}/${nOld})`);
 console.log(`  庄家守住 ${(100*held/nDecl).toFixed(1)}%  (${held}/${nDecl})—— 两边合计,LEVEL 分级对照时看它`);
+if(NETDEC) console.log(`  [PBURY/PBID] 亮主网络前向 ${NETDEC.stat.bidNet} 次(被问 ${NETDEC.stat.bid} 次),扣底网络 ${NETDEC.stat.bury} 次,回退引擎 ${NETDEC.stat.fallback} 次`);
 if(NETP){
   console.log(`  [PNET] 网络接管 ${NNET} 手(领出 ${NETP.stat.lead} / 跟牌 ${NETP.stat.follow},降级或超 cap ${NETP.stat.over}),内核同步不符 ${NSYNC}`);
   if(AGREE) console.log('  [PNET] 与引擎选择的一致率(候选≥2 的决策):'+Object.keys(AGREE).sort().map(k=>`${k} ${(100*AGREE[k][0]/AGREE[k][1]).toFixed(1)}%(${AGREE[k][1]})`).join('  '));
