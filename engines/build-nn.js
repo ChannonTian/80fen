@@ -1,36 +1,140 @@
 /* 把 ai3 策略网络打成测试版能「按需加载」的引擎模块(设置 →「AI 引擎版本」里选)。
  *
- *   node engines/build-nn.js [netDir=ai3/out/net-rl1] [name=nn-rl1]
+ *   node engines/build-nn.js [netDir=ai3/out/net-rl1] [name=nn-rl1]            单网络(只出牌)
+ *   node engines/build-nn.js ai3/out/rl3/ckpt/c0773 nn-rl2                       三件套:netDir 下有 play / bid / bury 三个子目录(meta.json 在 netDir 顶层)
  *
  * 生成两个文件(都由本脚本产出,不要手改):
  *   engines/<name>.js    IIFE:内核 / 特征 / 网络 / 策略 / view-state 五个 CommonJS 模块经一个极小的 require 垫片打进来,
  *                        内嵌 manifest + meta,外加适配层(见下)。
- *   engines/<name>.f32   权重原样拷贝(float32,~10 MB)。不内嵌进 js:内嵌要么 base64 膨胀 1/3,要么拖慢解析;
- *                        单独 fetch 还能被浏览器按 URL 缓存。
+ *   engines/<name>.f32   权重原样拷贝(float32,单网络 ~10 MB)。不内嵌进 js:内嵌要么 base64 膨胀 1/3,要么拖慢解析;
+ *                        单独 fetch 还能被浏览器按 URL 缓存。三件套模式下是 play / bid / bury 三份权重按这个顺序首尾相接成一个文件,
+ *                        js 里内嵌三份 manifest + 字节偏移,加载时校验总长。
  *
  * 适配层:
  *   · 脚本一执行就同步登记 window.__ENGINE_WAIT[name] = 一个 Promise(fetch 权重 → 校验长度 → 建网络 → 注册 window.__ENGINES[name]),
  *     页面的 loadEngine 在 script.onload 里等它,免得「脚本加载完了、权重还没到」被当成加载成功。
- *   · 只接管领出 / 跟牌;亮主 / 埋底(aiDeclDecide / scoreDeclOption / aiDiscard)和 AIP 都转给 window.__CUR_ENGINE(页面内置的现引擎)。
+ *   · 单网络:只接管领出 / 跟牌;亮主 / 埋底(aiDeclDecide / scoreDeclOption / aiDiscard)和 AIP 都转给 window.__CUR_ENGINE(页面内置的现引擎)。
+ *   · 三件套:再多两个入口 —— declPre(ctx)(亮主网络,照 ai3/open-net.js,页面照 ai3/opening.js applyDice 掷骰子)和 aiDiscard(扣底网络);
+ *     aiDeclDecide / scoreDeclOption / AIP 仍转给现引擎。任何异常都记账并交还现引擎。
  *   · 每次决策从 view 重建内核状态(别家手牌补填,网络特征不读它们),重建不了或抛异常 → 记账并交还现引擎,牌桌不会卡住。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const ROOT=path.join(__dirname,'..'), AI3=path.join(ROOT,'ai3');
 
+/* 三件套模式多出来的适配层(原样塞进生成物)。ES5 写法,不含反引号 / 美元花括号。 */
+const TRIPLE_CODE=String.raw`
+
+// ---- 三件套:亮主网络 declPre / 扣底网络 aiDiscard(照 ai3/open-net.js;骰子由页面掷,见 80fen-test.html aiDeclThink)----
+var bidPol=null, buryPol=null, hintMargin=false;
+var EB={};   // 亮主网络要的引擎函数(bid-hints / bid-policy 用),每次现取页面当前的内置引擎
+['canReinforce2','scoreDeclOption','aiDeclDecide','declOptions','jokerPairOf','canOverride'].forEach(function(k){
+  EB[k]=function(){ var b=base(); return b[k].apply(b,arguments); };
+});
+function openFallback(reason){
+  stat.openFallback++; stat.openSkips[reason]=(stat.openSkips[reason]||0)+1;
+  if(!warned['o:'+reason]){ warned['o:'+reason]=1; console.warn('[nn 引擎] 亮主交还内置引擎:'+reason); }
+}
+// 此刻真拿得出且压得过的选项,加固项在最前(同 ai3/opening.js mkD.legal)
+function mkLegal(D){
+  var b=base(), out=[], cur=D.curDecl;
+  if(b.canReinforce2(cur,D.seat,D.vis,D.trumpRank,D.rebelHappened)) out.push({suit:cur.suit,strength:2,re:1});
+  var c=Array.from(b.declOptions(D.vis,D.trumpRank)), jp=b.jokerPairOf(D.vis); if(jp) c.push(jp);
+  for(var i=0;i<c.length;i++) if(b.canOverride(cur,c[i],D.seat)) out.push({suit:c[i].suit,strength:c[i].strength});
+  return out;
+}
+// 内置引擎对这一刻的「裸判断」(同 ai3/opening.js enginePre):亮主网络没就绪 / 出异常时用
+function basePre(D){
+  var b=base(), re=null;
+  if(b.canReinforce2(D.curDecl,D.seat,D.vis,D.trumpRank,D.rebelHappened)){
+    var asPair=b.scoreDeclOption(D,{suit:D.curDecl.suit,strength:2}).score;
+    var asSingle=b.scoreDeclOption(D,{suit:D.curDecl.suit,strength:1,hasPair:true}).score;
+    if(asPair>asSingle) re={suit:D.curDecl.suit,strength:2};
+  }
+  var d=b.aiDeclDecide(D);
+  return {re:re,d:d?{opt:d.opt,margin:d.score-d.threshold,pass:d.pass}:null};
+}
+// 亮主:返回 {re,d}(还没掷骰子;页面按 ai3/opening.js applyDice 的语义掷)。没有合法选项 → {re:null,d:null}(不前向)
+function declPre(ctx){
+  var t0=now(); stat.bid++;
+  try{
+    if(!bidPol) throw new Error('亮主网络未就绪');
+    var D=Object.assign({},ctx), legal=mkLegal(D);
+    if(!legal.length) return {re:null,d:null};
+    stat.bidNet++;
+    D.legal=function(){ return legal; };
+    var r=bidPol.decide(D,{sample:false}), pre={re:null,d:null};
+    if(r.pass){
+      if(r.re) pre.re={suit:r.opt.suit,strength:2};
+      else pre.d={opt:r.opt,margin:hintMargin&&r.hints?Math.max(0,r.hints.m[r.chosen-1]):r.margin,pass:true};
+    }
+    return pre;
+  }catch(e){
+    openFallback('异常:'+(e&&e.message||e));
+    return basePre(ctx);
+  }finally{ stat.bidMs+=now()-t0; }
+}
+// 扣底:网络逐张挑 8 张;不是 hand 里 8 张互不相同的牌就交还内置引擎
+function aiDiscard(hand,trump,opt){
+  var t0=now(); stat.bury++;
+  try{
+    if(!buryPol) throw new Error('扣底网络未就绪');
+    var r=buryPol.choose(hand,trump,null,{sample:false,record:false}), cs=r&&r.cards;
+    if(!cs||cs.length!==8) throw new Error('没给出 8 张');
+    for(var i=0;i<8;i++){ if(hand.indexOf(cs[i])<0||cs.indexOf(cs[i])!==i) throw new Error('牌不在手里或重复'); }
+    return cs;
+  }catch(e){
+    stat.buryFallback++;
+    if(!warned['b']){ warned['b']=1; console.warn('[nn 引擎] 扣底交还内置引擎:'+(e&&e.message||e)); }
+    return base().aiDiscard(hand,trump,opt);
+  }finally{ stat.buryMs+=now()-t0; }
+}`;
+const LOAD3=String.raw`  if(ab.byteLength!==TRI.total) throw new Error('权重长度 '+ab.byteLength+' ≠ '+TRI.total);
+  P=new NetPolicy(new Net(MAN,new Float32Array(ab,TRI.play.off,TRI.play.len>>2)),K.makeRng(1));
+  stat.policy=P.stat;
+  hintMargin=TRI.bid.man.marginSrc==='hints';
+  bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
+  buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));
+`;
+
+function readNet(d){
+  const man=JSON.parse(fs.readFileSync(path.join(d,'manifest.json'),'utf8'));
+  const w=fs.readFileSync(path.join(d,'weights.f32'));
+  const want=4*man.tensors.reduce((a,t)=>a+t.n,0);
+  if(w.length!==want) throw new Error(`${d}/weights.f32 长度 ${w.length} ≠ manifest 要的 ${want}`);
+  return {man,w};
+}
 function build(netDir,name){
   const dir=path.resolve(ROOT,netDir);
-  const man=JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8'));
+  const triple=['play','bid','bury'].every(k=>fs.existsSync(path.join(dir,k,'manifest.json')));
   const meta=JSON.parse(fs.readFileSync(path.join(dir,'meta.json'),'utf8'));
-  const w=fs.readFileSync(path.join(dir,'weights.f32'));
-  const want=4*man.tensors.reduce((a,t)=>a+t.n,0);
-  if(w.length!==want) throw new Error(`weights.f32 长度 ${w.length} ≠ manifest 要的 ${want}`);
-  const mods=['kernel','feat','net','policy','view-state'].map(m=>{
+  let man,w,TRI=null;
+  if(triple){
+    const parts={}; for(const k of ['play','bid','bury']) parts[k]=readNet(path.join(dir,k));
+    if(parts.bid.man.kind!=='bid'||parts.bury.man.kind!=='bury') throw new Error('bid / bury 的 manifest.kind 不对');
+    man=parts.play.man; w=Buffer.concat(['play','bid','bury'].map(k=>parts[k].w));
+    let off=0; TRI={};
+    for(const k of ['play','bid','bury']){ TRI[k]={man:parts[k].man,off,len:parts[k].w.length}; off+=parts[k].w.length; }
+    TRI.total=off;
+  }else{
+    ({man,w}=readNet(dir));
+  }
+  const mods=['kernel','feat','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy']:[]).map(m=>{
     const src=fs.readFileSync(path.join(AI3,m+'.js'),'utf8');
     return `__defs[${JSON.stringify(m)}]=function(module,exports,require){\n${src}\n};`;
   }).join('\n');
   const N=JSON.stringify(name);
-  const out=`/* 80分 策略网络引擎 ${name}(权重 ${path.relative(ROOT,dir)},迭代 ${meta.iter},自对弈 ${meta.games} 局)。
+  const LOAD1=`  var want=0; MAN.tensors.forEach(function(t){ want+=4*t.n; });
+  if(ab.byteLength!==want) throw new Error('权重长度 '+ab.byteLength+' ≠ '+want);
+  P=new NetPolicy(new Net(MAN,new Float32Array(ab)),K.makeRng(1));
+  stat.policy=P.stat;
+`;
+  const T3=triple;   // 三件套才有的几段(单网络模式下全是空串,生成物与旧版逐字节相同)
+  const hdr3=T3?`(出牌 + 亮主 + 扣底三个网络,${(TRI.total/1048576).toFixed(1)} MB)`:'';
+  const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`:'';
+  const man3=T3?`\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};`:'';
+  const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}`:'';
+  const out=`/* 80分 策略网络引擎 ${name}(权重 ${path.relative(ROOT,dir)},迭代 ${meta.iter},自对弈 ${meta.games} 局)${hdr3}。
  * 由 engines/build-nn.js 生成,不要手改。权重在同目录 ${name}.f32,首次加载约 ${(w.length/1048576).toFixed(0)} MB。 */
 (function(){
 'use strict';
@@ -44,15 +148,15 @@ function __req(n){
   m=__mods[n]={exports:{}}; __defs[n](m,m.exports,__req); return m.exports;
 }
 ${mods}
-var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('view-state');
+var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('view-state');${req3}
 
 // ---- 适配层 ----
 var NAME=${N};
 var MAN=${JSON.stringify(man)};
-var META=${JSON.stringify(meta)};
+var META=${JSON.stringify(meta)};${man3}
 var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
-var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META};
+var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META${stat3}};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
 function base(){ var b=window.__CUR_ENGINE; if(!b) throw new Error('nn 引擎:页面没有设置 window.__CUR_ENGINE'); return b; }
 function fallback(reason){
@@ -93,12 +197,12 @@ function decide(view,plays,isLead,fb){
   }finally{ stat.ms+=now()-t0; }
 }
 function aiChooseLead(view){ return decide(view,[],true,function(){ return base().aiChooseLead(view); }); }
-function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }
+function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }${T3?TRIPLE_CODE:''}
 
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
-  aiDiscard:function(){ var b=base(); return b.aiDiscard.apply(b,arguments); },
+  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,':''}
   get AIP(){ return base().AIP; },
   stat:stat};
 
@@ -107,11 +211,7 @@ var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   if(!r.ok) throw new Error('权重请求失败 '+(r.status||''));
   return r.arrayBuffer();
 }).then(function(ab){
-  var want=0; MAN.tensors.forEach(function(t){ want+=4*t.n; });
-  if(ab.byteLength!==want) throw new Error('权重长度 '+ab.byteLength+' ≠ '+want);
-  P=new NetPolicy(new Net(MAN,new Float32Array(ab)),K.makeRng(1));
-  stat.policy=P.stat;
-  (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;
+${T3?LOAD3:LOAD1}  (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;
 });
 pr.catch(function(){});   // 页面那边会处理失败;这里挂一个空处理,免得没人接时报 unhandledrejection
 })();

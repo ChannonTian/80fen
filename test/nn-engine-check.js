@@ -1,6 +1,6 @@
-/* 浏览器端 nn 引擎(engines/nn-rl1.js)的对账:不开浏览器,在 vm 里按页面的方式加载它,
+/* 浏览器端 nn 引擎(engines/nn-rl2.js 的出牌网络)的对账:不开浏览器,在 vm 里按页面的方式加载它,
  *
- *   node test/nn-engine-check.js [局数=200] [种子偏移=0] [引擎名=nn-rl1] [页面=80fen-test.html]
+ *   node test/nn-engine-check.js [局数=200] [种子偏移=0] [引擎名=nn-rl2] [页面=80fen-test.html]
  *
  * 四家全部走 nn 引擎的 view 接口(aiChooseLead(view) / aiChooseFollow(view,trick),view 与页面 viewFor 同形),
  * 同时另养一份「真手牌」的内核状态(pnet-hook 的 begin / sync / pick —— 验收尺子里网络的打法),
@@ -14,7 +14,7 @@
 const fs=require('fs'), vm=require('vm'), path=require('path');
 const ROOT=path.join(__dirname,'..');
 const MIX=!!process.env.MIX;
-const N=+process.argv[2]||200, S0=+process.argv[3]||0, NAME=process.argv[4]||'nn-rl1', PAGE=process.argv[5]||'80fen-test.html';
+const N=+process.argv[2]||200, S0=+process.argv[3]||0, NAME=process.argv[4]||'nn-rl2', PAGE=process.argv[5]||'80fen-test.html';
 
 function loadPage(f){
   const b=[...fs.readFileSync(path.join(ROOT,f),'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
@@ -36,7 +36,7 @@ const pnet=require('../ai3/pnet-hook.js');
   vm.runInContext(fs.readFileSync(path.join(ROOT,'engines',NAME+'.js'),'utf8'),sb);
   await sb.__ENGINE_WAIT[NAME];
   const NN=sb.__ENGINES[NAME], stat=NN.stat;
-  const ref=pnet.create(path.join(ROOT,'ai3/out/net-rl1'));
+  const ref=pnet.create(process.env.PNET?path.resolve(ROOT,process.env.PNET):path.join(ROOT,'ai3/out/rl3/ckpt/c0773/play'));   // nn-rl2 的出牌网络 = 阶段 3 终轮 c0773/play;对 nn-rl1 时 PNET=ai3/out/net-rl1
   const key=cs=>cs.map(pnet.typeOf).sort((a,b)=>a-b).join(',');
 
   let dec=0, mis=0, misOver=0, forcedThrow=0, refNsync=0, illegalFollow=0, rounds=0;
