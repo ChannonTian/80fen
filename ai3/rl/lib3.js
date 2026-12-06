@@ -9,7 +9,7 @@
 const fs=require('fs'), path=require('path');
 const L=require('./lib.js'), {K,F}=L;
 const OP=require('../opening.js'), ON=require('../open-net.js'), CandNet=require('../cand-net.js'), BidPolicy=require('../bid-policy.js'), BuryPolicy=require('../bury-policy.js');
-const BF=require('../bid-feat.js'), YF=require('../bury-feat.js');
+const BF=require('../bid-feat.js'), YF=require('../bury-feat.js'), Prior=require('../prior.js');
 const DIMS={bid:{SD:BF.SD,CD:BF.CD,OD:270},bury:{SD:YF.SD,CD:YF.CD,OD:270},play:{SD:F.SD,CD:F.CD,OD:F.OD}};
 const TYPES=['bid','bury','play'];
 const P_REDEAL=0.15;
@@ -66,7 +66,7 @@ function fillRet(rec,r0,u){ for(let d=r0;d<rec.nd;d++) rec.ret[d]=u[rec.seq[d]&1
 function writeTraj3(file,header,secs){
   const sh={}, parts=[];
   for(const nm of TYPES){
-    const r=secs[nm], d=DIMS[nm], nd=r?r.nd:0, nct=r?r.ncTot:0;
+    const r=secs[nm], d=(r&&r.d)||DIMS[nm], nd=r?r.nd:0, nct=r?r.ncTot:0;      // Rec3 自带维数(2b-prior 的打牌 S 更长);L.Rec 没有 .d → 原来的 DIMS
     sh[nm]={nd,ncTot:nct,SD:d.SD,OD:d.OD,CD:d.CD};
     if(!nd) continue;
     parts.push(r.S.subarray(0,nd*d.SD),r.O.subarray(0,nd*d.OD),r.C.subarray(0,nct*d.CD),
@@ -81,7 +81,8 @@ function writeTraj3(file,header,secs){
 
 /* ---- 一批局的记录器:挂在学习队决策器的 hooks 上 ---- */
 class Recorder{
-  constructor(){ this.bid=new Rec3(DIMS.bid); this.bury=new Rec3(DIMS.bury); this.play=new L.Rec(false);
+  constructor(opts){ this.bid=new Rec3(DIMS.bid); this.bury=new Rec3(DIMS.bury);
+    this.play=opts&&opts.prior?new Rec3({SD:F.SD+Prior.PD,CD:F.CD,OD:F.OD}):new L.Rec(false);   // 2b-prior:打牌记录的 S 行 = 656 + 216(先验输入),文件头 SD 跟着变
     this.omni=new Omni(); this.OB=new Uint8Array(270); this.gi=0; this.b0=0; this.y0=0; this.p0=0; this.nBidCall=0; }
   reset(){ this.bid.reset(); this.bury.reset(); this.play.reset(); }
   mark(){ return [this.bid.nd,this.bid.ncTot,this.bury.nd,this.bury.ncTot,this.play.nd,this.play.ncTot]; }

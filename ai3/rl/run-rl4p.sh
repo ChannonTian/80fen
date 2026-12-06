@@ -1,0 +1,48 @@
+#!/bin/bash
+# 2b-prior · 打牌网络加「公开信息先验」输入(rlcore4.py --prior 1):ctx1 = ReLU(e1·x + eP·P + b),eP(1024×216)零初值 → 第 0 轮与 c0773 逐位同分。
+#   P = ai3/prior.js 在 JS 里按演员特征行 S 算的期望张数(下家 / 对家 / 上家 / 底 × 54,Sinkhorn,断门 / 容量 / 庄家看底),
+#   actor 记录在打牌 S 行后面(656 + 216),learner 直接读,不在 Python 里重算。读牌辅助头(--bel)这版不开。
+#   跑:  HOURS=24 nohup ai3/rl/run-rl4p.sh > ai3/out/logs/rl4p.log 2>&1 &
+#   停:  touch ai3/out/rl4p/STOP(learner 存最终检查点后退出,curve-runner 量完剩下的检查点后退出)。续跑:同一条命令(started_at 沿用)。
+# 起点:演员 = c0773 三件套(打牌加零初值 eP);评论家 + 三类 Adam 状态 = rl3 的 state.pt;eP 单独一个 Adam(LR_EP);KL 锚 = c0773 三件套;计数 / β 衰减从 0 起。
+# 种子:actor 8.0e8 + w×1e7、引擎 actor 8.8e8(评测仍是 1e8 / 1000000 段)。
+# 进程:actor3 ×NA、engine-actor3 ×1、learner ×1(mps)、curve-runner3 ×1(CURVE=0 不起);NA=5 时共 8 核。
+# LR_EP 默认 1e-4(打牌 lr 3e-5 的 3.3 倍):冒烟(GPI 600、NA=1、无引擎、种子同 λ=0 对照 rl4-smoke-l0)17 轮,打牌 klref / 对照 ≈ 1.5~1.95(第 4~14 轮),
+#   斜率比 ≈ 2.0;3e-5 ≈ 1.1~1.2(eP 几乎没动,占 e1 预激活 ~1%),3e-4 ≈ 3~5(超线)。日志 ai3/out/logs/rl4p-learner-smoke-*.log。
+cd "$(dirname "$0")/../.."
+caffeinate -i -w $$ &          # 只盯本脚本的 pid
+ROOT=${ROOT:-ai3/out/rl4p}; HOURS=${HOURS:-24}; NA=${NA:-5}; MIX=${MIX:-default}; ENGINE=${ENGINE:-1}; CURVE=${CURVE:-1}; MD=${MD:-ai3/out/stage4p-status.md}
+INIT=${INIT:-ai3/out/rl3/ckpt/c0773}; INIT_STATE=${INIT_STATE:-ai3/out/rl3/state.pt}; LR_EP=${LR_EP:-1e-4}
+mkdir -p $ROOT $ROOT/logs ai3/out/logs
+for f in $INIT/play $INIT/bid $INIT/bury $INIT_STATE; do [ -e $f ] || { echo "缺 $f"; exit 1; }; done
+[ -f $ROOT/new-test.html ] || git show HEAD:80fen-test.html > $ROOT/new-test.html     # ai-h2h 新方页面冻结一份(工作区的 80fen-test.html 另一条线在改)
+[ -f ai3/out/old-v0767.html ] || git show 963462e:80fen-test.html > ai3/out/old-v0767.html
+[ -f $ROOT/started_at ] || date +%s > $ROOT/started_at
+T0=$(cat $ROOT/started_at); MINUTES=${MINUTES:-$((HOURS*60))}; DEADLINE=$((T0 + MINUTES*60))
+PY=ai3/.venv/bin/python
+LOG=${LOG:-ai3/out/logs}; SUF=${SUF:-}
+echo "$(date '+%F %T') 启动 deadline=$(date -r $DEADLINE '+%F %T') LR_EP=$LR_EP"
+rm -f $ROOT/STOP.stale; [ -f $ROOT/STOP ] && mv $ROOT/STOP $ROOT/STOP.stale
+PIDS=""
+# learner 每 IPR 轮退出一次再起;非 0 退出(崩了 / 被杀)就不再起,下面的循环看到 learner 没了就写 STOP
+( while [ ! -f $ROOT/STOP ] && [ $(date +%s) -lt $DEADLINE ]; do
+    $PY ai3/rl/rlcore4.py ppo --root $ROOT --init $INIT --init_state $INIT_STATE --critic ai3/out/rl3/critic0 \
+      --prior 1 --lr_eP $LR_EP \
+      --gpi ${GPI:-4000} --lr_play ${LR_PLAY:-3e-5} --lr_bid ${LR_BID:-5e-5} --lr_bury ${LR_BURY:-5e-5} \
+      --beta0_play ${BETA0_PLAY:-0.02} --beta0_bid ${BETA0_BID:-0.1} --beta0_bury ${BETA0_BURY:-0.1} --beta_half ${BETA_HALF:-150} \
+      --ent_play ${ENT_PLAY:-0.001} --ent_bid ${ENT_BID:-0.002} --ent_bury ${ENT_BURY:-0.001} --lam_open ${LAM_OPEN:-0.99} \
+      --curve_every ${CURVE_EVERY:-300000} --pool_every ${POOL_EVERY:-20} --iters_per_run ${IPR:-30} >> $LOG/rl4p-learner$SUF.log 2>&1 || break
+  done ) &
+LPID=$!; PIDS="$PIDS $LPID"
+for i in $(seq 1 60); do [ -f $ROOT/cur.json ] && break; sleep 2; done      # 等 learner 写出 cur.json
+for w in $(seq 0 $((NA-1))); do
+  node ai3/rl/actor3.js --root=$ROOT --tag=a$w --w=$w --mix=$MIX --gpb=${GPB:-100} --seed0=${SEED0:-800000000} --prior=1 >> $LOG/rl4p-actor-$w$SUF.log 2>&1 & PIDS="$PIDS $!"
+done
+[ "$ENGINE" = 1 ] && { node ai3/rl/engine-actor3.js --root=$ROOT --tag=e0 --gpb=${EGPB:-10} --seed0=${ESEED0:-880000000} --prior=1 >> $LOG/rl4p-engine$SUF.log 2>&1 & PIDS="$PIDS $!"; }
+CPID=""
+[ "$CURVE" = 1 ] && { node ai3/rl/curve-runner3.js --root=$ROOT --md=$MD --n=${EVAL_N:-3000} --eng=${ENG_N:-350} --noeng=${NOENG:-0} --ref=$INIT --newhtml=$ROOT/new-test.html >> $LOG/rl4p-curve$SUF.log 2>&1 & CPID=$!; }
+# 到点停(或 learner / 保护触发 STOP)
+while [ $(date +%s) -lt $DEADLINE ] && [ ! -f $ROOT/STOP ] && kill -0 $LPID 2>/dev/null; do sleep 30; done
+[ -f $ROOT/STOP ] || echo "$(date '+%F %T') 到点或 learner 退出,写 STOP" | tee $ROOT/STOP
+wait $PIDS $CPID
+echo "$(date '+%F %T') 全部退出"

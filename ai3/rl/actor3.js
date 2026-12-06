@@ -10,6 +10,7 @@ const X=require('./lib3.js'), {L,K}=X;
 const arg=(k,d)=>{ const a=process.argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const ROOT=path.resolve(arg('root','ai3/out/rl3')), TAG=arg('tag','a0'), W=+arg('w','0'), GPB=+arg('gpb','100'), MAXF=+arg('maxfiles','60');
 const MIX=arg('mix','default'), MODE=arg('mode','rl'), REFD=path.resolve(arg('ref',path.join(__dirname,'..','out','ref3')));
+const PRIOR=arg('prior','0')==='1';      // 2b-prior:当前打牌网络带先验输入(打牌记录的 S 行 = 656 + 216);不设 = 原样
 const E=require('../../ai2/sim.js').loadEngine();
 const rd=f=>JSON.parse(fs.readFileSync(f,'utf8')), exists=f=>fs.existsSync(f);
 const sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
@@ -36,13 +37,14 @@ function runRL(){
   const stF=path.join(ROOT,`actor-${TAG}.json`); let cnt=exists(stF)?rd(stF).cnt:0;
   const seed0=+arg('seed0','400000000')+W*10000000;
   const ref=X.loadTriple(REFD,E,'ref'), refDec=X.mkDecider(E,ref,false);
-  const rec=new X.Recorder(); let cur=null, curDec=null, curVer=-1; const hist=new Map();   // name → {T,dec}
+  const rec=new X.Recorder(PRIOR?{prior:true}:undefined); let cur=null, curDec=null, curVer=-1; const hist=new Map();   // name → {T,dec}
   const t0=Date.now(); let tot=0, nb=0;
   for(;;){
     if(exists(path.join(ROOT,'STOP'))) break;
     if(fs.readdirSync(trajDir).filter(f=>f.endsWith('.bin')).length>=MAXF){ sleep(2000); continue; }
     let cj; try{ cj=rd(path.join(ROOT,'cur.json')); }catch(e){ sleep(1000); continue; }
-    if(cj.ver!==curVer){ try{ cur=X.loadTriple(path.join(ROOT,cj.dir),E,'cur'); curDec=X.mkDecider(E,cur,true,rec.hooks()); curVer=cj.ver; }catch(e){ sleep(500); continue; } }
+    if(cj.ver!==curVer){ try{ cur=X.loadTriple(path.join(ROOT,cj.dir),E,'cur'); curDec=X.mkDecider(E,cur,true,rec.hooks()); curVer=cj.ver; }catch(e){ sleep(500); continue; }
+      if(!!cur.play.net.prior!==PRIOR) throw new Error(`打牌网络 prior=${!!cur.play.net.prior} 与 --prior=${PRIOR?1:0} 不符`); }
     const pool=exists(poolDir)?fs.readdirSync(poolDir).filter(f=>f.startsWith('h')).sort():[];
     for(const k of [...hist.keys()]) if(!pool.includes(k)) hist.delete(k);
     rec.reset(); const stats={self:{n:0},hist:{n:0,pts:0,u:0},ref:{n:0,pts:0,u:0}}; const n0=cnt; let nGames=0, nRedeal=0; const fb0=curDec.stat.fallback;
@@ -68,7 +70,7 @@ function runRL(){
 /* 自检用:--mode=dump --init=<三件套> --out=<traj3 文件> --games=N [--seed0=] —— 一个文件、三类决策都记(四家采样),另写 <out>.json:每局效用 + 三类每条记录的 chosen / seq / logp / ret(往返对账用) */
 function runDump(){
   const out=path.resolve(arg('out')), N=+arg('games','200'), seed0=+arg('seed0','460000000');
-  const cur=X.loadTriple(path.resolve(arg('init',path.join(ROOT,'init3'))),E,'init'), rec=new X.Recorder(), dec=X.mkDecider(E,cur,true,rec.hooks());
+  const cur=X.loadTriple(path.resolve(arg('init',path.join(ROOT,'init3'))),E,'init'), rec=new X.Recorder(cur.play.net.prior?{prior:true}:undefined), dec=X.mkDecider(E,cur,true,rec.hooks());
   const games=[]; rec.reset();
   for(let g=0;g<N;g++){
     const seed=seed0+g;

@@ -58,11 +58,13 @@ function game(seed,cur,curDec,lt,R,gi,rngS){
 }
 const trajDir=path.join(ROOT,'traj'); fs.mkdirSync(trajDir,{recursive:true});
 const stF=path.join(ROOT,`actor-${TAG}.json`); let cnt=exists(stF)?rd(stF).cnt:0;
-let cur=null, curDec=null, curVer=-1; const R=new X.Recorder(); const t0=Date.now(); let tot=0;
+const PRIOR=arg('prior','0')==='1';      // 2b-prior:同 actor3.js --prior
+let cur=null, curDec=null, curVer=-1; const R=new X.Recorder(PRIOR?{prior:true}:undefined); const t0=Date.now(); let tot=0;
 for(;;){
   if(exists(path.join(ROOT,'STOP'))) break;
   let cj; try{ cj=rd(path.join(ROOT,'cur.json')); }catch(e){ sleep(1000); continue; }
-  if(cj.ver!==curVer){ try{ cur=X.loadTriple(path.join(ROOT,cj.dir),E,'cur'); curDec=X.mkDecider(E,cur,true,R.hooks()); curVer=cj.ver; }catch(e){ continue; } }
+  if(cj.ver!==curVer){ try{ cur=X.loadTriple(path.join(ROOT,cj.dir),E,'cur'); curDec=X.mkDecider(E,cur,true,R.hooks()); curVer=cj.ver; }catch(e){ continue; }
+    if(!!cur.play.net.prior!==PRIOR) throw new Error(`打牌网络 prior=${!!cur.play.net.prior} 与 --prior=${PRIOR?1:0} 不符`); }
   R.reset(); const stats={eng:{n:0,pts:0,u:0}}; const n0=cnt; let nGames=0; const fb0=curDec.stat.fallback;
   for(let g=0;g<GPB;g++,cnt++){
     const seed=SEED0+cnt, rr=K.makeRng(seed*6151+3), lt=rr()<0.5?0:1;
