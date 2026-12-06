@@ -8481,7 +8481,7 @@ function openSettings(){
     $('stRecHint').textContent=recStatus();
     $('stUndoBtn').disabled=!canUndo;
     $('stUndoHint').textContent=!S.allowUndo?'(关闭时没有任何入口,牌桌上也不会出现悔牌按钮)'
-      :canUndo?`可以悔回你上一手出牌之前(之后各家跟的牌一起撤掉);本局还能连续悔 ${G.undoStack.length} 手`
+      :canUndo?`可以悔回你上一手出牌之前(之后各家跟的牌一起撤掉;托管替你出的也算,悔了托管就关掉);本局还能连续悔 ${G.undoStack.length} 手`
       :'(现在没有可悔的上一手:还没出过牌,或这一局已经结束)';
     $('stRebel').value=S.fullRebel; $('stMin').value=S.aiThinkMin;
     $('stMax').value=S.aiThinkMax;  $('stHold').value=S.trickHold;
@@ -9289,6 +9289,9 @@ function scheduleHumanAuto(){
       G.autoTricks++;                       // 只数「AI 真替你做了选择」的那几墩
     }
     G.selected.clear(); G.hintCards=null;
+    /* 托管替你出的每一手也拍快照(v0.8.5,产品方:托管时也要能悔牌),悔牌回到这一手之前并关掉托管。
+       没开托管时「没得选」自动出的那手不拍:悔回去它会马上又自动出掉,反而退不到更早 */
+    if(G.auto) recordUndoPoint();
     playCards(HUMAN,cards,forced?'f':'a');
   }, forced?FORCED_MS:aiThinkMs());
 }
@@ -9469,13 +9472,16 @@ function recordUndoPoint(){
 function undoLastPlay(){
   if(!G||G.phase!=='play'||G.ended||!G.undoStack.length) return false;
   clearTimeout(G.aiTimer); clearTimeout(G.holdTimer);
-  const stack=G.undoStack, snap=stack.pop(), undos=G.undos+1;
+  const stack=G.undoStack, snap=stack.pop(), undos=G.undos+1, wasAuto=!!G.auto;
   G=Object.assign(snap,{undoStack:stack,aiTimer:null,holdTimer:null,declTimer:null,declTick:null,
                         undos, undoNext:true});    // 悔牌次数要跨过快照记下来,快照里的是旧值
+  /* 托管中悔牌:托管替你出的那手不满意 → 退回那一手之前、托管关掉,由你自己出(快照是托管开着时拍的,得显式关) */
+  G.auto=false;
   G.selected=new Set(); G.hintCards=null; G.quiz=null; G.awaitNext=false;
   { const f=getFlags(G.recId); if(f.some(x=>x.t>=G.tricks.length)) setFlags(G.recId,f.filter(x=>x.t<G.tricks.length)); }   // 撤掉的墩上的标记一起撤
   saveCheckpoint();      // 悔回去可能跨过了收墩,进度里不能留着已经撤掉的墩
-  render(); setMsg('已悔回上一手出牌前,重新选牌');
+  if(wasAuto) log('托管结束(悔牌)');
+  render(); setMsg(wasAuto?'已悔回你上一手出牌前,托管已关,重新选牌':'已悔回上一手出牌前,重新选牌');
   return true;
 }
 
@@ -11532,7 +11538,7 @@ function syncControls(G){
   /* 低分造反的按钮原文很长(「完全造反(重新发牌,双方抢庄)」),桌心已有说明,按钮只留两个字 */
   var lr1=$('lr1');if(lr1&&lr1.textContent.length>4){lr1.title=lr1.textContent;lr1.textContent=/完全/.test(lr1.textContent)?'造反':'重发';}
   var undo=$('btnUndo');
-  var can=!!(window.__canUndo&&window.__canUndo())&&!G.auto;
+  var can=!!(window.__canUndo&&window.__canUndo());   /* v0.8.5 起托管中也能悔(悔了就关掉托管) */
   undo.hidden=!can;
   var myTurn=!G.ended&&G.phase==='play'&&G.trick.length<4&&(G.leader+G.trick.length)%4===0;
   $('btnPlay').classList.toggle('ready',myTurn&&!G.auto);
