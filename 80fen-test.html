@@ -688,6 +688,20 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 #loupe{position:fixed;z-index:95;pointer-events:none;filter:drop-shadow(0 4px 0 var(--sticker-shadow))}
 #loupe .card{--w:96px}
 #dragGhost{position:fixed;z-index:100;pointer-events:none;display:flex;align-items:flex-start}
+/* 亮主菜单(v0.8.3):有几种可亮时,点「亮主 ▾」在按钮旁列出全部选项,点一行就亮 */
+.bid-menu{position:fixed;z-index:60;display:flex;flex-direction:column;gap:6px;padding:8px;min-width:168px;max-width:calc(100vw - 16px);overflow-y:auto;
+  border:2px solid var(--ink);border-radius:16px;background:var(--cream);box-shadow:var(--shadow-sticker)}
+.bid-menu[hidden]{display:none}
+.bid-menu.wide{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));align-items:stretch}
+.bid-menu.wide .bid-tip{grid-column:1/-1}
+.bid-menu .bid-tip{font:700 12.5px/1.3 var(--font-sans);color:var(--ink-soft);padding:0 4px 2px}
+.bid-opt{display:flex;align-items:center;gap:10px;min-height:52px;padding:5px 14px 5px 6px;border:2px solid var(--ink);border-radius:12px;
+  background:var(--card-face);box-shadow:var(--shadow-card);color:var(--ink);font:900 16px/1.2 var(--font-heading);text-align:left;cursor:pointer;white-space:nowrap}
+.bid-menu.wide .bid-opt{min-height:46px;padding:4px 10px 4px 6px;gap:6px;font-size:15px}
+.bid-opt:active{transform:translateY(2px);box-shadow:var(--shadow-press)}
+.bid-opt .bid-cards{display:inline-flex;align-items:center;flex:none;min-width:64px;padding:3px 6px;border-radius:8px;background:var(--cream);font:900 16px/1.2 var(--font-num)}
+.bid-opt .bid-cards .tcard:last-child,.bid-opt .bid-cards .tjoker:last-child{margin-right:0}
+.bid-opt .bid-cards .tcard.pt{background:none;padding:0}
 #dragGhost .card{--w:64px;margin-left:-38px}
 #dragGhost .card:first-child{margin-left:0}
 #dragGhost .drag-count{align-self:flex-start;margin-left:6px;padding:3px 9px;border:2px solid var(--ink);border-radius:999px;background:var(--honey);font:900 14px/1 var(--font-num)}
@@ -815,7 +829,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.1(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.3(测试版)</div>
 
 
 <script>
@@ -11520,29 +11534,92 @@ window.__toggleBidCard=function(id){
   Array.prototype.forEach.call(hand.children,function(c){c.classList.toggle('sel',bidSel.has(+c.dataset.id));});
   positionHand();syncBidAction();
 };
+function bidBtns(){return Array.prototype.slice.call($('dealZone').querySelectorAll('button[data-a]'));}
+function bidVerb(G){return G&&G.decl?'反主':'亮主';}
+function bidLabel(b,G){
+  if(b.dataset.a==='re')return '加固 '+SUIT_SYM[G.decl.suit];
+  var s=b.dataset.s;if(!s)return bidVerb(G)+' 无主';
+  return bidVerb(G)+' '+SUIT_SYM[s]+'︎'+(b.dataset.st==='2'?'一对':'');
+}
 function syncBidAction(){
-  var action=$('bidAction'),G=g(),dz=$('dealZone');
+  var action=$('bidAction'),G=g();
   var bidding=G&&(G.phase==='dealing'||G.phase==='finalDecl');
-  var btns=Array.prototype.slice.call(dz.querySelectorAll('button[data-a]'));
+  var btns=bidBtns();
   var was=action.hidden;
   action.hidden=!bidding||!btns.length;
   if(was!==action.hidden&&G)syncCenter(G);
-  if(action.hidden)return;
+  if(action.hidden){closeBidMenu();return;}
   var chosen=Array.prototype.filter.call(hand.children,function(c){return bidSel.has(+c.dataset.id);});
-  var target=bidTarget(chosen),verb=G.decl?'反主':'亮主';
-  function lab(b){
-    if(b.dataset.a==='re')return '加固 '+SUIT_SYM[G.decl.suit];
-    var s=b.dataset.s;return verb+' '+(s?SUIT_SYM[s]+'︎':'无主')+(b.dataset.st==='2'||b.dataset.st==='3'||b.dataset.st==='4'?'一对':'');
-  }
-  action.textContent=btns.length===1?lab(btns[0]):target?lab(target):'选牌'+verb;
-  action.setAttribute('aria-label',btns.length===1||target?action.textContent:'先点选要亮的级牌或王对,再按这里'+verb);
+  var target=bidTarget(chosen),verb=bidVerb(G);
+  action.textContent=btns.length===1?bidLabel(btns[0],G):target?bidLabel(target,G):verb+' ▾';
+  action.setAttribute('aria-label',btns.length===1||target?action.textContent:verb+':有 '+btns.length+' 种可选,点开列出');
+  action.setAttribute('aria-expanded',bidMenu.hidden?'false':'true');
+  if(!bidMenu.hidden)renderBidMenu();
 }
+
+/* ---------- 亮主菜单(v0.8.3,产品方:按了「选牌亮主」还要回手牌里点,太慢)----------
+   有两种以上可亮 / 反 / 加固时,按钮写「亮主 ▾」,点它在按钮旁弹出全部选项(每行带要亮出的牌),点一行就亮。
+   发牌还在继续,选项会变:菜单开着时跟着 dealZone 的按钮实时重画,选项没了就收起;点菜单外面也收起。
+   原来的两条路照旧:先点手牌里的级牌 / 王对再按按钮、把牌拖上牌桌。 */
+var bidMenu=document.createElement('div');bidMenu.id='bidMenu';bidMenu.className='bid-menu';bidMenu.hidden=true;
+bidMenu.setAttribute('role','menu');document.body.appendChild(bidMenu);
+function bidKey(b){return b.dataset.a+'|'+(b.dataset.s||'')+'|'+(b.dataset.st||'');}
+function bidOptCards(b,G){   /* 这个选项要亮出来的牌,画在菜单行里 */
+  var lv=window.__rankOf?window.__rankOf(0):G.trumpRank;
+  if(b.dataset.a==='re')return [{suit:G.decl.suit,rank:lv},{suit:G.decl.suit,rank:lv}];
+  var s=b.dataset.s,st=+b.dataset.st;
+  if(!s){var jr=st===4?16:15;return [{suit:'X',rank:jr},{suit:'X',rank:jr}];}
+  return st===2?[{suit:s,rank:lv},{suit:s,rank:lv}]:[{suit:s,rank:lv}];
+}
+function renderBidMenu(){
+  var G=g(),btns=bidBtns();
+  if(!G||!btns.length||$('bidAction').hidden){closeBidMenu();return;}
+  var html='<div class="bid-tip">'+(G.decl?'可以反 / 加固的:':'可以亮的:')+'</div>'+btns.map(function(b){
+    return '<button type="button" class="bid-opt" role="menuitem" data-k="'+esc(bidKey(b))+'"><span class="bid-cards">'+
+      bidOptCards(b,G).map(function(c){return txtHtml(cardTxt(c));}).join('')+'</span><span>'+esc(bidLabel(b,G))+'</span></button>';}).join('');
+  if(bidMenu.__last!==html){bidMenu.innerHTML=html;bidMenu.__last=html;}
+  placeBidMenu();
+}
+function placeBidMenu(){
+  if(bidMenu.hidden)return;
+  var r=$('bidAction').getBoundingClientRect(),W=window.innerWidth,H=window.innerHeight;
+  bidMenu.style.maxHeight='';bidMenu.style.width='';bidMenu.classList.remove('wide');
+  var w=bidMenu.offsetWidth,h=bidMenu.offsetHeight;
+  /* 竖着一列放不下(横屏手机按钮上方只有 200px 左右),又够宽:改成几列并排 */
+  if(h>Math.max(r.top,H-r.bottom)-16&&W>=520){
+    var n=bidMenu.querySelectorAll('.bid-opt').length,cols=Math.max(1,Math.min(n,Math.floor((W-16-20)/170)));
+    bidMenu.classList.add('wide');bidMenu.style.setProperty('--cols',cols);bidMenu.style.width=Math.min(W-16,cols*170+20)+'px';
+    w=bidMenu.offsetWidth;h=bidMenu.offsetHeight;
+  }
+  var left=clamp(r.right-w,8,Math.max(8,W-w-8));
+  var above=r.top-8-8,below=H-r.bottom-8-8,top;
+  if(h<=above||above>=below){top=Math.max(8,r.top-8-h);bidMenu.style.maxHeight=Math.max(120,above)+'px';}
+  else{top=r.bottom+8;bidMenu.style.maxHeight=Math.max(120,below)+'px';}
+  bidMenu.style.left=left+'px';bidMenu.style.top=top+'px';
+}
+function openBidMenu(){bidMenu.hidden=false;bidMenu.__last='';renderBidMenu();$('bidAction').setAttribute('aria-expanded','true');}
+function closeBidMenu(){if(bidMenu.hidden)return;bidMenu.hidden=true;$('bidAction').setAttribute('aria-expanded','false');}
+bidMenu.addEventListener('click',function(e){
+  var row=e.target.closest&&e.target.closest('.bid-opt');if(!row)return;
+  var t=bidBtns().find(function(b){return bidKey(b)===row.dataset.k;});
+  closeBidMenu();
+  if(t){t.click();bidSel.clear();Array.prototype.forEach.call(hand.children,function(c){c.classList.remove('sel');});positionHand();syncBidAction();}
+  else centerFlash('这一项已经不能'+(g()&&g().decl?'反':'亮')+'了','info',1800);
+});
+document.addEventListener('pointerdown',function(e){
+  if(bidMenu.hidden)return;
+  if(bidMenu.contains(e.target)||$('bidAction').contains(e.target))return;
+  closeBidMenu();
+},true);
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeBidMenu();});
+window.addEventListener('resize',placeBidMenu);
 new MutationObserver(syncBidAction).observe($('dealZone'),{childList:true});
 $('bidAction').onclick=function(){
   var btns=Array.prototype.slice.call($('dealZone').querySelectorAll('button[data-a]'));
   var chosen=Array.prototype.filter.call(hand.children,function(c){return bidSel.has(+c.dataset.id);});
   var target=btns.length===1?btns[0]:bidTarget(chosen);
-  if(target){target.click();bidSel.clear();syncBidAction();}
+  if(target){closeBidMenu();target.click();bidSel.clear();syncBidAction();}
+  else if(btns.length>1){if(bidMenu.hidden)openBidMenu();else closeBidMenu();}
   else centerFlash('先点一下要亮的级牌（或一对王），再按「'+(g()&&g().decl?'反主':'亮主')+'」','info',2600);
 };
 
