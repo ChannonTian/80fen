@@ -1611,24 +1611,50 @@ var META={"iter":773,"games":3158030,"final":true};
 var TRI={"play":{"off":0,"len":10176516},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":10176516,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":12351500,"len":2220036},"total":14571536};
 var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
-var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}};
+var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
 function base(){ var b=window.__CUR_ENGINE; if(!b) throw new Error('nn 引擎:页面没有设置 window.__CUR_ENGINE'); return b; }
 function fallback(reason){
   stat.fallback++; stat.skips[reason]=(stat.skips[reason]||0)+1;
   if(!warned[reason]){ warned[reason]=1; console.warn('[nn 引擎] 交还内置引擎:'+reason); }
 }
-// 网络选的牌种 → view.hand 里的牌对象(按花色 / 点数配,同一个对象不会给两次)
-function pickCards(hand){
-  var i=P.choose(st), p=K.pos[i], L=P.buf[p], used=[], out=[];
-  if(!(L>=1)) throw new Error('网络没给出候选');
-  for(var k=0;k<L;k++){
-    var t=P.buf[p+1+k], c=null;
+// 牌种 → hand 里的牌对象(按花色 / 点数配,同一个对象不会给两次)
+function cardsOf(hand,ts){
+  var used=[], out=[];
+  for(var k=0;k<ts.length;k++){
+    var t=ts[k], c=null;
     for(var j=0;j<hand.length;j++) if(used.indexOf(j)<0&&VS.typeOf(hand[j])===t){ used.push(j); c=hand[j]; break; }
     if(!c) throw new Error('选出的牌手里没有');
     out.push(c);
   }
   return out;
+}
+function typeKey(ts){ return ts.slice().sort(function(a,b){ return a-b; }).join(','); }
+// 网络在内核状态 s 上选一手(pol.choose,选牌与原来逐字同一条路),外加同一次前向的 softmax(温度 1,与 RL 采样同口径)。
+// 返回 {cards, p, n, top:[{cards,p}](前 4,选中的在最前), probOf(cards) → p 或 null(不在候选里)}。只有一个候选时网络不前向,p = 1。
+function netPick(pol,s,hand){
+  var i=pol.choose(s), n=pol.lastN, p0=K.pos[i], L=pol.buf[p0];
+  if(!(L>=1)) throw new Error('网络没给出候选');
+  var chosen=[]; for(var k=0;k<L;k++) chosen.push(pol.buf[p0+1+k]);
+  var cards=cardsOf(hand,chosen);
+  if(!(n>1)) return {cards:cards,p:1,n:1,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
+  // 快照:候选的牌种(之后别的决策会覆盖 pol.buf / K.pos)和概率
+  var ts=[], pr=new Float64Array(n), m=-Infinity, z=0;
+  for(k=0;k<n;k++){ var q=K.pos[k], t=[]; for(var j=0;j<pol.buf[q];j++) t.push(pol.buf[q+1+j]); ts.push(t); if(pol.sc[k]>m) m=pol.sc[k]; }
+  for(k=0;k<n;k++){ pr[k]=Math.exp(pol.sc[k]-m); z+=pr[k]; }
+  for(k=0;k<n;k++) pr[k]/=z;
+  var top=[{cards:cards,p:pr[i]}], taken=[i];
+  while(top.length<4&&taken.length<n){
+    var b=-1; for(k=0;k<n;k++) if(taken.indexOf(k)<0&&(b<0||pr[k]>pr[b])) b=k;
+    taken.push(b);
+    try{ top.push({cards:cardsOf(hand,ts[b]),p:pr[b]}); }catch(e){}
+  }
+  var map=null;
+  function probOf(cs){
+    if(!map){ map={}; for(var k=0;k<n;k++){ var kk=typeKey(ts[k]); map[kk]=(map[kk]||0)+pr[k]; } }
+    var v=map[typeKey(cs.map(VS.typeOf))]; return v===undefined?null:v;
+  }
+  return {cards:cards,p:pr[i],n:n,top:top,probOf:probOf};
 }
 // 页面的 viewFor 把本墩已出的牌也放进了 history(同时又单独传 plays);rebuildFromView 要的是「不含本墩」的历史,
 // 否则本墩会被重放两遍。完整墩数的 history 长度是 4 的倍数,所以长度 % 4 === plays 张数就说明含本墩,剥掉。
@@ -1644,15 +1670,34 @@ function decide(view,plays,isLead,fb){
   try{
     var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
     if(r.skip){ fallback(r.skip); return fb(); }
-    var cards=pickCards(view.hand);
+    var x=netPick(P,st,view.hand);
     if(isLead) stat.lead++; else stat.follow++;
-    return {cards:cards,reason:'策略网络'};
+    return {cards:x.cards,reason:'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
   }catch(e){
     fallback('异常:'+(e&&e.message||e)); return fb();
   }finally{ stat.ms+=now()-t0; }
 }
 function aiChooseLead(view){ return decide(view,[],true,function(){ return base().aiChooseLead(view); }); }
 function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }
+// 教练用(80fen-test.html 的 COACH_NET):在「你」的座位上问网络会出哪手、各手的概率(结果同 netPick)。
+// 单独一份策略对象和内核状态:不动牌桌决策的随机数(候选超 cap 时才用到)、不记 stat.lead / follow / fallback。
+// 重建不了或异常 → null(页面退回内置引擎的教练),不交还引擎。
+var stC=K.newState(), PC=null;
+function coachEval(view,plays){
+  var t0=now(); plays=plays||[];
+  try{
+    if(!PC) return null;
+    var r=VS.rebuildFromView(stC,viewNoTrick(view,plays),plays,{rawLead:true});
+    if(r.skip){ stat.coachSkip++; return null; }
+    var x=netPick(PC,stC,view.hand);
+    stat.coach++;
+    return x;
+  }catch(e){
+    stat.coachSkip++;
+    if(!warned['coach']){ warned['coach']=1; console.warn('[nn 引擎] 教练评估失败:'+(e&&e.message||e)); }
+    return null;
+  }finally{ stat.coachMs+=now()-t0; }
+}
 
 // ---- 三件套:亮主网络 declPre / 扣底网络 aiDiscard(照 ai3/open-net.js;骰子由页面掷,见 80fen-test.html aiDeclThink)----
 var bidPol=null, buryPol=null, hintMargin=false;
@@ -1719,7 +1764,7 @@ function aiDiscard(hand,trump,opt){
   }finally{ stat.buryMs+=now()-t0; }
 }
 
-var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,
+var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
   aiDiscard:aiDiscard,
@@ -1734,7 +1779,7 @@ var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
 }).then(function(ab){
   if(ab.byteLength!==TRI.total) throw new Error('权重长度 '+ab.byteLength+' ≠ '+TRI.total);
   P=new NetPolicy(new Net(MAN,new Float32Array(ab,TRI.play.off,TRI.play.len>>2)),K.makeRng(1));
-  stat.policy=P.stat;
+  stat.policy=P.stat; PC=new NetPolicy(P.net,K.makeRng(1));
   hintMargin=TRI.bid.man.marginSrc==='hints';
   bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
   buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));

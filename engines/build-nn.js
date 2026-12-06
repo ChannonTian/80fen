@@ -17,6 +17,10 @@
  *   · 三件套:再多两个入口 —— declPre(ctx)(亮主网络,照 ai3/open-net.js,页面照 ai3/opening.js applyDice 掷骰子)和 aiDiscard(扣底网络);
  *     aiDeclDecide / scoreDeclOption / AIP 仍转给现引擎。任何异常都记账并交还现引擎。
  *   · 每次决策从 view 重建内核状态(别家手牌补填,网络特征不读它们),重建不了或抛异常 → 记账并交还现引擎,牌桌不会卡住。
+ *   · 领出 / 跟牌的结果除了 cards 还带同一次前向的 softmax(温度 1,与 RL 采样同口径,只是多读几个数、选牌不变):
+ *     p(选中那手的概率)、n(候选数)、top(前 4 手 [{cards,p}],选中的在最前)、probOf(cards)(任意一手的概率;不在候选里 → null)。
+ *   · coachEval(view, plays)(v0.8.2,教练用):在「你」的座位上问网络会出哪手,结果同上;单独一份策略对象和内核状态,
+ *     不动牌桌决策的随机数、不记 stat.lead / follow / fallback(另记 stat.coach / coachSkip / coachMs);重建不了或异常返回 null。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';
 const fs=require('fs'), path=require('path');
@@ -91,7 +95,7 @@ function aiDiscard(hand,trump,opt){
 }`;
 const LOAD3=String.raw`  if(ab.byteLength!==TRI.total) throw new Error('权重长度 '+ab.byteLength+' ≠ '+TRI.total);
   P=new NetPolicy(new Net(MAN,new Float32Array(ab,TRI.play.off,TRI.play.len>>2)),K.makeRng(1));
-  stat.policy=P.stat;
+  stat.policy=P.stat; PC=new NetPolicy(P.net,K.makeRng(1));
   hintMargin=TRI.bid.man.marginSrc==='hints';
   bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
   buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));
@@ -127,9 +131,9 @@ function build(netDir,name){
   const LOAD1=`  var want=0; MAN.tensors.forEach(function(t){ want+=4*t.n; });
   if(ab.byteLength!==want) throw new Error('权重长度 '+ab.byteLength+' ≠ '+want);
   P=new NetPolicy(new Net(MAN,new Float32Array(ab)),K.makeRng(1));
-  stat.policy=P.stat;
+  stat.policy=P.stat; PC=new NetPolicy(P.net,K.makeRng(1));
 `;
-  const T3=triple;   // 三件套才有的几段(单网络模式下全是空串,生成物与旧版逐字节相同)
+  const T3=triple;   // 三件套才有的几段(单网络模式下全是空串)
   const hdr3=T3?`(出牌 + 亮主 + 扣底三个网络,${(TRI.total/1048576).toFixed(1)} MB)`:'';
   const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`:'';
   const man3=T3?`\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};`:'';
@@ -156,24 +160,50 @@ var MAN=${JSON.stringify(man)};
 var META=${JSON.stringify(meta)};${man3}
 var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
-var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META${stat3}};
+var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0${stat3}};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
 function base(){ var b=window.__CUR_ENGINE; if(!b) throw new Error('nn 引擎:页面没有设置 window.__CUR_ENGINE'); return b; }
 function fallback(reason){
   stat.fallback++; stat.skips[reason]=(stat.skips[reason]||0)+1;
   if(!warned[reason]){ warned[reason]=1; console.warn('[nn 引擎] 交还内置引擎:'+reason); }
 }
-// 网络选的牌种 → view.hand 里的牌对象(按花色 / 点数配,同一个对象不会给两次)
-function pickCards(hand){
-  var i=P.choose(st), p=K.pos[i], L=P.buf[p], used=[], out=[];
-  if(!(L>=1)) throw new Error('网络没给出候选');
-  for(var k=0;k<L;k++){
-    var t=P.buf[p+1+k], c=null;
+// 牌种 → hand 里的牌对象(按花色 / 点数配,同一个对象不会给两次)
+function cardsOf(hand,ts){
+  var used=[], out=[];
+  for(var k=0;k<ts.length;k++){
+    var t=ts[k], c=null;
     for(var j=0;j<hand.length;j++) if(used.indexOf(j)<0&&VS.typeOf(hand[j])===t){ used.push(j); c=hand[j]; break; }
     if(!c) throw new Error('选出的牌手里没有');
     out.push(c);
   }
   return out;
+}
+function typeKey(ts){ return ts.slice().sort(function(a,b){ return a-b; }).join(','); }
+// 网络在内核状态 s 上选一手(pol.choose,选牌与原来逐字同一条路),外加同一次前向的 softmax(温度 1,与 RL 采样同口径)。
+// 返回 {cards, p, n, top:[{cards,p}](前 4,选中的在最前), probOf(cards) → p 或 null(不在候选里)}。只有一个候选时网络不前向,p = 1。
+function netPick(pol,s,hand){
+  var i=pol.choose(s), n=pol.lastN, p0=K.pos[i], L=pol.buf[p0];
+  if(!(L>=1)) throw new Error('网络没给出候选');
+  var chosen=[]; for(var k=0;k<L;k++) chosen.push(pol.buf[p0+1+k]);
+  var cards=cardsOf(hand,chosen);
+  if(!(n>1)) return {cards:cards,p:1,n:1,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
+  // 快照:候选的牌种(之后别的决策会覆盖 pol.buf / K.pos)和概率
+  var ts=[], pr=new Float64Array(n), m=-Infinity, z=0;
+  for(k=0;k<n;k++){ var q=K.pos[k], t=[]; for(var j=0;j<pol.buf[q];j++) t.push(pol.buf[q+1+j]); ts.push(t); if(pol.sc[k]>m) m=pol.sc[k]; }
+  for(k=0;k<n;k++){ pr[k]=Math.exp(pol.sc[k]-m); z+=pr[k]; }
+  for(k=0;k<n;k++) pr[k]/=z;
+  var top=[{cards:cards,p:pr[i]}], taken=[i];
+  while(top.length<4&&taken.length<n){
+    var b=-1; for(k=0;k<n;k++) if(taken.indexOf(k)<0&&(b<0||pr[k]>pr[b])) b=k;
+    taken.push(b);
+    try{ top.push({cards:cardsOf(hand,ts[b]),p:pr[b]}); }catch(e){}
+  }
+  var map=null;
+  function probOf(cs){
+    if(!map){ map={}; for(var k=0;k<n;k++){ var kk=typeKey(ts[k]); map[kk]=(map[kk]||0)+pr[k]; } }
+    var v=map[typeKey(cs.map(VS.typeOf))]; return v===undefined?null:v;
+  }
+  return {cards:cards,p:pr[i],n:n,top:top,probOf:probOf};
 }
 // 页面的 viewFor 把本墩已出的牌也放进了 history(同时又单独传 plays);rebuildFromView 要的是「不含本墩」的历史,
 // 否则本墩会被重放两遍。完整墩数的 history 长度是 4 的倍数,所以长度 % 4 === plays 张数就说明含本墩,剥掉。
@@ -189,17 +219,36 @@ function decide(view,plays,isLead,fb){
   try{
     var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
     if(r.skip){ fallback(r.skip); return fb(); }
-    var cards=pickCards(view.hand);
+    var x=netPick(P,st,view.hand);
     if(isLead) stat.lead++; else stat.follow++;
-    return {cards:cards,reason:'策略网络'};
+    return {cards:x.cards,reason:'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
   }catch(e){
     fallback('异常:'+(e&&e.message||e)); return fb();
   }finally{ stat.ms+=now()-t0; }
 }
 function aiChooseLead(view){ return decide(view,[],true,function(){ return base().aiChooseLead(view); }); }
-function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }${T3?TRIPLE_CODE:''}
+function aiChooseFollow(view,plays){ return decide(view,plays,false,function(){ return base().aiChooseFollow(view,plays); }); }
+// 教练用(80fen-test.html 的 COACH_NET):在「你」的座位上问网络会出哪手、各手的概率(结果同 netPick)。
+// 单独一份策略对象和内核状态:不动牌桌决策的随机数(候选超 cap 时才用到)、不记 stat.lead / follow / fallback。
+// 重建不了或异常 → null(页面退回内置引擎的教练),不交还引擎。
+var stC=K.newState(), PC=null;
+function coachEval(view,plays){
+  var t0=now(); plays=plays||[];
+  try{
+    if(!PC) return null;
+    var r=VS.rebuildFromView(stC,viewNoTrick(view,plays),plays,{rawLead:true});
+    if(r.skip){ stat.coachSkip++; return null; }
+    var x=netPick(PC,stC,view.hand);
+    stat.coach++;
+    return x;
+  }catch(e){
+    stat.coachSkip++;
+    if(!warned['coach']){ warned['coach']=1; console.warn('[nn 引擎] 教练评估失败:'+(e&&e.message||e)); }
+    return null;
+  }finally{ stat.coachMs+=now()-t0; }
+}${T3?TRIPLE_CODE:''}
 
-var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,
+var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
   aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,':''}
