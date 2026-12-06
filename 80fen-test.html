@@ -688,6 +688,20 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 #loupe{position:fixed;z-index:95;pointer-events:none;filter:drop-shadow(0 4px 0 var(--sticker-shadow))}
 #loupe .card{--w:96px}
 #dragGhost{position:fixed;z-index:100;pointer-events:none;display:flex;align-items:flex-start}
+/* 亮主菜单(v0.8.3):有几种可亮时,点「亮主 ▾」在按钮旁列出全部选项,点一行就亮 */
+.bid-menu{position:fixed;z-index:60;display:flex;flex-direction:column;gap:6px;padding:8px;min-width:168px;max-width:calc(100vw - 16px);overflow-y:auto;
+  border:2px solid var(--ink);border-radius:16px;background:var(--cream);box-shadow:var(--shadow-sticker)}
+.bid-menu[hidden]{display:none}
+.bid-menu.wide{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));align-items:stretch}
+.bid-menu.wide .bid-tip{grid-column:1/-1}
+.bid-menu .bid-tip{font:700 12.5px/1.3 var(--font-sans);color:var(--ink-soft);padding:0 4px 2px}
+.bid-opt{display:flex;align-items:center;gap:10px;min-height:52px;padding:5px 14px 5px 6px;border:2px solid var(--ink);border-radius:12px;
+  background:var(--card-face);box-shadow:var(--shadow-card);color:var(--ink);font:900 16px/1.2 var(--font-heading);text-align:left;cursor:pointer;white-space:nowrap}
+.bid-menu.wide .bid-opt{min-height:46px;padding:4px 10px 4px 6px;gap:6px;font-size:15px}
+.bid-opt:active{transform:translateY(2px);box-shadow:var(--shadow-press)}
+.bid-opt .bid-cards{display:inline-flex;align-items:center;flex:none;min-width:64px;padding:3px 6px;border-radius:8px;background:var(--cream);font:900 16px/1.2 var(--font-num)}
+.bid-opt .bid-cards .tcard:last-child,.bid-opt .bid-cards .tjoker:last-child{margin-right:0}
+.bid-opt .bid-cards .tcard.pt{background:none;padding:0}
 #dragGhost .card{--w:64px;margin-left:-38px}
 #dragGhost .card:first-child{margin-left:0}
 #dragGhost .drag-count{align-self:flex-start;margin-left:6px;padding:3px 9px;border:2px solid var(--ink);border-radius:999px;background:var(--honey);font:900 14px/1 var(--font-num)}
@@ -815,7 +829,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.2(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.4(测试版)</div>
 
 
 <script>
@@ -8269,7 +8283,7 @@ const secs=(v,fallback)=>1000*Math.max(0,(typeof v==='number'&&isFinite(v))?v:fa
  * 只换「做决定」的那几个入口:抢亮/加固打分、扣底、领出、跟牌。规则判定(合法性、
  * 甩牌检查、胜负结算)永远是当前版 —— 旧 AI 出了现行规则不认的牌,出牌处已有兜底。
  * 教练(问教练、失误反馈)也固定用当前版:它是标尺,不跟着座位换。
- * (v0.8.2:你这一家托管用的是网络时,教练**推荐**的换成网络那手,标尺仍是当前版,见 COACH_NET 段。)
+ * (v0.8.4:你这一家托管用的是网络时,教练**推荐**的换成网络那手,标尺仍是当前版,见 COACH_NET 段。)
  * 选了还没加载完(或加载失败)的座位,这期间按内置引擎出,见 eng()。 */
 /* 正式版不要这一套(产品方,v0.7.30:「正式版不需要」)。跟 LSP 一样按**文件名**认身份,不写成常量 ——
  * 晋级是整份复制 + 改两处标记,这里要是第三处得手改的东西,迟早有一次会忘。
@@ -8280,7 +8294,7 @@ const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?locatio
  * 老存档里的 '' 自动跟着换;手选过 'nn-rl1' 的(v0.7.68),它已不在 ENGINE_VERSIONS 里,回落到 '' —— 还是默认网络。
  * v0.8.1 起默认 = nn-rl2(阶段 3 联合训练终轮 c0773):亮主 / 扣底 / 出牌三个网络都由网络决定
  * (v0.8.0 的 nn-rl1 只管出牌,亮主 / 扣底按内置引擎)。亮主网络只出「裸判断」declPre(ctx) → {re,d},骰子仍由本页 aiDeclThink 掷
- * (语义与 ai3/opening.js applyDice 逐字一致);扣底网络 = aiDiscard。低分造反 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎;v0.8.2 起教练推荐网络那手,见 COACH_NET 段),
+ * (语义与 ai3/opening.js applyDice 逐字一致);扣底网络 = aiDiscard。低分造反 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎;v0.8.4 起教练推荐网络那手,见 COACH_NET 段),
  * 网络没加载完或加载失败时(或任何一次异常)也按它出。没有 declPre 的引擎(内置、历史版本模块)走原来的路径,一个字没变。
  * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
 const DEFAULT_ENGINE='nn-rl2';
@@ -8644,7 +8658,7 @@ function saveC(){ try{ localStorage.setItem(LSP+'coach',JSON.stringify(C)); }cat
 // (领出含牌权战略值,量纲约为跟牌 4 倍),收官推演局面按「净升级 × 40 分」折算。
 const GAP_THR={'高':6,'中':12,'低':22,'关':Infinity};
 const desc=cards=>cards.map(miniName).join('+');
-/* ==== COACH_NET 段开始:教练跟网络(v0.8.2)====
+/* ==== COACH_NET 段开始:教练跟网络(v0.8.4)====
  * 产品方:「教练理由改进」。v0.8.0 起 AI 用策略网络出牌(v0.8.1 起 nn-rl2),教练却还在推荐、讲解内置引擎那一手 ——
  * 网络整局比内置引擎强约 12.7 分,于是教练推荐 AI 自己不会出的牌,又把 AI 会出的牌判成失误。
  * COACH_NET=1:你这一座托管用的引擎(eng(HUMAN))是就绪的网络模块(带 coachEval)时 ——
@@ -9334,7 +9348,7 @@ function humanPlay(){
             const pf=Math.round(100*(1-odds.pOk));
             more=pf>=50?`出牌前按记牌就能估到:这手约 <b>${pf}%</b> 甩不成。`
                        :`出牌前按记牌估,这手约 ${pf}% 甩不成 —— 这次是赌输了。`;
-            const NA0=coachNetAdv(eng(HUMAN),v0,[]);      // v0.8.2:「我会出」= 网络那手(COACH_NET 段);不走网络就是引擎首选
+            const NA0=coachNetAdv(eng(HUMAN),v0,[]);      // v0.8.4:「我会出」= 网络那手(COACH_NET 段);不走网络就是引擎首选
             const best=NA0?NA0.cards:coachJudgeLead(v0).adv.cards;
             if(!coachSame(best,sel)&&!coachSame(best,chk.forced)) more+=`我会出 <b>${desc(best)}</b>。`;
           }
@@ -9361,7 +9375,7 @@ function humanPlay(){
     }
   }
   // ---- 教练:失误反馈(同一张候选表上对账,见块① coachEvalFollow) ----
-  // v0.8.2:你这一座托管用的是网络 → 首选换成网络那手,判定见 COACH_NET 段 coachNetVerdict;否则下面原来那条路一个字没变
+  // v0.8.4:你这一座托管用的是网络 → 首选换成网络那手,判定见 COACH_NET 段 coachNetVerdict;否则下面原来那条路一个字没变
   const NA=C.on&&GAP_THR[C.gapSens]<Infinity&&G.phase==='play'?coachNetAdv(eng(HUMAN),viewFor(HUMAN),G.trick):null;
   if(NA){ if(!coachNetFeedback(sel,NA)) return; }
   else if(C.on && GAP_THR[C.gapSens]<Infinity && G.phase==='play'){
@@ -9400,7 +9414,7 @@ function humanPlay(){
   recordUndoPoint();
   playCards(HUMAN,sel,'h',meta);
 }
-/* 失误反馈(网络那条路,v0.8.2;判定见 COACH_NET 段 coachNetVerdict)。返回 false = 严格模式下你选了不出这手。
+/* 失误反馈(网络那条路,v0.8.4;判定见 COACH_NET 段 coachNetVerdict)。返回 false = 严格模式下你选了不出这手。
  *   ⚠️ 计入失误、记进 coachNotes(局末复盘按分差取前 3);存疑的(两类已知短板)照旧记成 doubt;
  *   🤔 'net'(网络几乎不会这么出、但算不出差多少)只在消息流里说一句,**不进 coachNotes** —— 不进复盘的失误单,也不算「存疑」。 */
 function coachNetFeedback(sel,NA){
@@ -9582,7 +9596,7 @@ function suggestHTML(view,plays,J){
   const forced=coachForced(view,plays);
   if(forced) return `<div class="cSec">没得选</div><div>${FORCED_WHY[forced]},只能出 <b>${desc(J.adv.cards)}</b>。</div>`;
   // 「也可以」:与首选相差不到 6 分(且不超过失误门槛),白送对手分的不列 —— 见块① coachOptions
-  // v0.8.2 网络那条路(J.net):见 COACH_NET 段 coachNetOptions;首选标签看网络的把握(高 =「最佳」,中 / 低 =「我会出」)
+  // v0.8.4 网络那条路(J.net):见 COACH_NET 段 coachNetOptions;首选标签看网络的把握(高 =「最佳」,中 / 低 =「我会出」)
   const NJ=J.net||null;
   const opts=NJ?coachNetOptions(view,plays,J,coachOkThr(GAP_THR[C.gapSens]),3):coachOptions(view,plays,J,coachOkThr(GAP_THR[C.gapSens]),3);
   const tied=opts.some(o=>o.tier==='tie');
@@ -9665,7 +9679,7 @@ function askCoach(){
   if(G.quiz){ const m=chat.find(x=>x.id===G.quiz.mid);
     if(m&&m.quiz.state==='open'){ activeTab='coach'; chatStick=true; render(); return; } }
   const view=viewFor(HUMAN), plays=G.trick.slice(), no=G.tricks.length+1;
-  // v0.8.2:你这一座托管用的是网络 → 推荐、提示、出题都围着网络那手(COACH_NET 段);否则 NA = null,与原来一样
+  // v0.8.4:你这一座托管用的是网络 → 推荐、提示、出题都围着网络那手(COACH_NET 段);否则 NA = null,与原来一样
   const t0=coachNow(), NA=coachNetAdv(eng(HUMAN),view,plays);
   const J=plays.length?coachJudgeFollow(view,plays,NA||undefined):coachJudgeLead(view,NA||undefined);
   if(NA){ J.net=NA.net; J.conf=NA.net.conf; }
@@ -11691,29 +11705,92 @@ window.__toggleBidCard=function(id){
   Array.prototype.forEach.call(hand.children,function(c){c.classList.toggle('sel',bidSel.has(+c.dataset.id));});
   positionHand();syncBidAction();
 };
+function bidBtns(){return Array.prototype.slice.call($('dealZone').querySelectorAll('button[data-a]'));}
+function bidVerb(G){return G&&G.decl?'反主':'亮主';}
+function bidLabel(b,G){
+  if(b.dataset.a==='re')return '加固 '+SUIT_SYM[G.decl.suit];
+  var s=b.dataset.s;if(!s)return bidVerb(G)+' 无主';
+  return bidVerb(G)+' '+SUIT_SYM[s]+'︎'+(b.dataset.st==='2'?'一对':'');
+}
 function syncBidAction(){
-  var action=$('bidAction'),G=g(),dz=$('dealZone');
+  var action=$('bidAction'),G=g();
   var bidding=G&&(G.phase==='dealing'||G.phase==='finalDecl');
-  var btns=Array.prototype.slice.call(dz.querySelectorAll('button[data-a]'));
+  var btns=bidBtns();
   var was=action.hidden;
   action.hidden=!bidding||!btns.length;
   if(was!==action.hidden&&G)syncCenter(G);
-  if(action.hidden)return;
+  if(action.hidden){closeBidMenu();return;}
   var chosen=Array.prototype.filter.call(hand.children,function(c){return bidSel.has(+c.dataset.id);});
-  var target=bidTarget(chosen),verb=G.decl?'反主':'亮主';
-  function lab(b){
-    if(b.dataset.a==='re')return '加固 '+SUIT_SYM[G.decl.suit];
-    var s=b.dataset.s;return verb+' '+(s?SUIT_SYM[s]+'︎':'无主')+(b.dataset.st==='2'||b.dataset.st==='3'||b.dataset.st==='4'?'一对':'');
-  }
-  action.textContent=btns.length===1?lab(btns[0]):target?lab(target):'选牌'+verb;
-  action.setAttribute('aria-label',btns.length===1||target?action.textContent:'先点选要亮的级牌或王对,再按这里'+verb);
+  var target=bidTarget(chosen),verb=bidVerb(G);
+  action.textContent=btns.length===1?bidLabel(btns[0],G):target?bidLabel(target,G):verb+' ▾';
+  action.setAttribute('aria-label',btns.length===1||target?action.textContent:verb+':有 '+btns.length+' 种可选,点开列出');
+  action.setAttribute('aria-expanded',bidMenu.hidden?'false':'true');
+  if(!bidMenu.hidden)renderBidMenu();
 }
+
+/* ---------- 亮主菜单(v0.8.3,产品方:按了「选牌亮主」还要回手牌里点,太慢)----------
+   有两种以上可亮 / 反 / 加固时,按钮写「亮主 ▾」,点它在按钮旁弹出全部选项(每行带要亮出的牌),点一行就亮。
+   发牌还在继续,选项会变:菜单开着时跟着 dealZone 的按钮实时重画,选项没了就收起;点菜单外面也收起。
+   原来的两条路照旧:先点手牌里的级牌 / 王对再按按钮、把牌拖上牌桌。 */
+var bidMenu=document.createElement('div');bidMenu.id='bidMenu';bidMenu.className='bid-menu';bidMenu.hidden=true;
+bidMenu.setAttribute('role','menu');document.body.appendChild(bidMenu);
+function bidKey(b){return b.dataset.a+'|'+(b.dataset.s||'')+'|'+(b.dataset.st||'');}
+function bidOptCards(b,G){   /* 这个选项要亮出来的牌,画在菜单行里 */
+  var lv=window.__rankOf?window.__rankOf(0):G.trumpRank;
+  if(b.dataset.a==='re')return [{suit:G.decl.suit,rank:lv},{suit:G.decl.suit,rank:lv}];
+  var s=b.dataset.s,st=+b.dataset.st;
+  if(!s){var jr=st===4?16:15;return [{suit:'X',rank:jr},{suit:'X',rank:jr}];}
+  return st===2?[{suit:s,rank:lv},{suit:s,rank:lv}]:[{suit:s,rank:lv}];
+}
+function renderBidMenu(){
+  var G=g(),btns=bidBtns();
+  if(!G||!btns.length||$('bidAction').hidden){closeBidMenu();return;}
+  var html='<div class="bid-tip">'+(G.decl?'可以反 / 加固的:':'可以亮的:')+'</div>'+btns.map(function(b){
+    return '<button type="button" class="bid-opt" role="menuitem" data-k="'+esc(bidKey(b))+'"><span class="bid-cards">'+
+      bidOptCards(b,G).map(function(c){return txtHtml(cardTxt(c));}).join('')+'</span><span>'+esc(bidLabel(b,G))+'</span></button>';}).join('');
+  if(bidMenu.__last!==html){bidMenu.innerHTML=html;bidMenu.__last=html;}
+  placeBidMenu();
+}
+function placeBidMenu(){
+  if(bidMenu.hidden)return;
+  var r=$('bidAction').getBoundingClientRect(),W=window.innerWidth,H=window.innerHeight;
+  bidMenu.style.maxHeight='';bidMenu.style.width='';bidMenu.classList.remove('wide');
+  var w=bidMenu.offsetWidth,h=bidMenu.offsetHeight;
+  /* 竖着一列放不下(横屏手机按钮上方只有 200px 左右),又够宽:改成几列并排 */
+  if(h>Math.max(r.top,H-r.bottom)-16&&W>=520){
+    var n=bidMenu.querySelectorAll('.bid-opt').length,cols=Math.max(1,Math.min(n,Math.floor((W-16-20)/170)));
+    bidMenu.classList.add('wide');bidMenu.style.setProperty('--cols',cols);bidMenu.style.width=Math.min(W-16,cols*170+20)+'px';
+    w=bidMenu.offsetWidth;h=bidMenu.offsetHeight;
+  }
+  var left=clamp(r.right-w,8,Math.max(8,W-w-8));
+  var above=r.top-8-8,below=H-r.bottom-8-8,top;
+  if(h<=above||above>=below){top=Math.max(8,r.top-8-h);bidMenu.style.maxHeight=Math.max(120,above)+'px';}
+  else{top=r.bottom+8;bidMenu.style.maxHeight=Math.max(120,below)+'px';}
+  bidMenu.style.left=left+'px';bidMenu.style.top=top+'px';
+}
+function openBidMenu(){bidMenu.hidden=false;bidMenu.__last='';renderBidMenu();$('bidAction').setAttribute('aria-expanded','true');}
+function closeBidMenu(){if(bidMenu.hidden)return;bidMenu.hidden=true;$('bidAction').setAttribute('aria-expanded','false');}
+bidMenu.addEventListener('click',function(e){
+  var row=e.target.closest&&e.target.closest('.bid-opt');if(!row)return;
+  var t=bidBtns().find(function(b){return bidKey(b)===row.dataset.k;});
+  closeBidMenu();
+  if(t){t.click();bidSel.clear();Array.prototype.forEach.call(hand.children,function(c){c.classList.remove('sel');});positionHand();syncBidAction();}
+  else centerFlash('这一项已经不能'+(g()&&g().decl?'反':'亮')+'了','info',1800);
+});
+document.addEventListener('pointerdown',function(e){
+  if(bidMenu.hidden)return;
+  if(bidMenu.contains(e.target)||$('bidAction').contains(e.target))return;
+  closeBidMenu();
+},true);
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeBidMenu();});
+window.addEventListener('resize',placeBidMenu);
 new MutationObserver(syncBidAction).observe($('dealZone'),{childList:true});
 $('bidAction').onclick=function(){
   var btns=Array.prototype.slice.call($('dealZone').querySelectorAll('button[data-a]'));
   var chosen=Array.prototype.filter.call(hand.children,function(c){return bidSel.has(+c.dataset.id);});
   var target=btns.length===1?btns[0]:bidTarget(chosen);
-  if(target){target.click();bidSel.clear();syncBidAction();}
+  if(target){closeBidMenu();target.click();bidSel.clear();syncBidAction();}
+  else if(btns.length>1){if(bidMenu.hidden)openBidMenu();else closeBidMenu();}
   else centerFlash('先点一下要亮的级牌（或一对王），再按「'+(g()&&g().decl?'反主':'亮主')+'」','info',2600);
 };
 

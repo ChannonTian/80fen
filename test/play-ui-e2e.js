@@ -228,8 +228,20 @@ async function run(browser,key,opt,base){
     while(true){const s=await st();if(s.ph!=='dealing'&&s.ph!=='finalDecl')break;
       if(s.ph==='finalDecl'&&!checkedBid){await check('最后亮主');checkedBid=true;}
       if(await visible('#bidAction')){if(!checkedBid){await check('可以亮主');checkedBid=true;}
-        await p.evaluate(()=>{const b=document.getElementById('bidAction');if(!/选牌/.test(b.textContent))b.click();else{
-          const G=__G(),lv=__rankOf(0),c=G.hands[0].slice(0,G.visCount[0]).find(c=>c.rank===lv);if(c){__toggleBidCard(c.id);b.click();}}});}
+        // 只有一种可亮:按钮直接写「亮主 ♠」;几种可亮:「亮主 ▾」点开菜单(v0.8.3),查菜单在屏幕里、每行够大,再点第一行
+        const multi=await p.evaluate(()=>{const b=document.getElementById('bidAction');
+          if(/选牌/.test(b.textContent)){   // 打牌 UI 测试页还是旧的「先选牌再按按钮」
+            const G=__G(),lv=__rankOf(0),c=G.hands[0].slice(0,G.visCount[0]).find(c=>c.rank===lv);if(c){__toggleBidCard(c.id);b.click();}return false;}
+          b.click();return /▾/.test(b.textContent);});
+        if(multi&&await visible('#bidMenu')){
+          const bad=await p.evaluate(()=>{const m=document.getElementById('bidMenu'),r=m.getBoundingClientRect(),out=[];
+            if(r.left<0||r.top<0||r.right>innerWidth+0.5||r.bottom>innerHeight+0.5)out.push('亮主菜单出屏 '+[r.left,r.top,r.right,r.bottom].map(Math.round));
+            m.querySelectorAll('.bid-opt').forEach(o=>{const q=o.getBoundingClientRect();if(q.height<40)out.push('亮主菜单一行太矮 '+Math.round(q.height));
+              if(q.bottom>r.bottom+1||q.right>r.right+1)out.push('亮主菜单一行被截:'+o.textContent);});
+            return out;});
+          for(const x of bad)problems.push('[亮主菜单] '+x);
+          await click('#bidMenu .bid-opt');
+        }}
       else if(s.ph==='finalDecl')await p.evaluate(()=>__skipDecl());
       await p.waitForTimeout(40);}
     const s=await until(s=>s.ph!=='dealing'&&s.ph!=='finalDecl');

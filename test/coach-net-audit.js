@@ -1,4 +1,4 @@
-/* 教练跟网络(v0.8.2,80fen-test.html 的 COACH_NET 段)的验收:真人牌谱上,旧教练(内置引擎首选)和新教练(网络首选)
+/* 教练跟网络(v0.8.4,80fen-test.html 的 COACH_NET 段)的验收:真人牌谱上,旧教练(内置引擎首选)和新教练(网络首选)
  * 各报了多少、报的那些对不对。
  *
  *   node test/coach-net-audit.js [牌谱.jsonl=ai3/out/records-1206.jsonl] [--workers=2] [--limit=局数] [--thr=12] [--out=结果.json]

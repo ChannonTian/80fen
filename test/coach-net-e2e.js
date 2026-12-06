@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* 教练跟网络(v0.8.2,COACH_NET)的浏览器端到端:测试版真页面,教练开、托管关,人这一座由脚本出牌。
+/* 教练跟网络(v0.8.4,COACH_NET)的浏览器端到端:测试版真页面,教练开、托管关,人这一座由脚本出牌。
  *
  *   node test/coach-net-e2e.js [--rounds=1] [--debug]
  *

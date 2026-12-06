@@ -19,7 +19,7 @@
  *   · 每次决策从 view 重建内核状态(别家手牌补填,网络特征不读它们),重建不了或抛异常 → 记账并交还现引擎,牌桌不会卡住。
  *   · 领出 / 跟牌的结果除了 cards 还带同一次前向的 softmax(温度 1,与 RL 采样同口径,只是多读几个数、选牌不变):
  *     p(选中那手的概率)、n(候选数)、top(前 4 手 [{cards,p}],选中的在最前)、probOf(cards)(任意一手的概率;不在候选里 → null)。
- *   · coachEval(view, plays)(v0.8.2,教练用):在「你」的座位上问网络会出哪手,结果同上;单独一份策略对象和内核状态,
+ *   · coachEval(view, plays)(v0.8.4,教练用):在「你」的座位上问网络会出哪手,结果同上;单独一份策略对象和内核状态,
  *     不动牌桌决策的随机数、不记 stat.lead / follow / fallback(另记 stat.coach / coachSkip / coachMs);重建不了或异常返回 null。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';

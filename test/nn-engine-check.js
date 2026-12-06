@@ -10,7 +10,7 @@
  * 出牌后的兜底与页面一样:领出过 checkThrow、跟牌过 isLegalFollow(不合法换 genFollow)。
  * MIX=1:1、3 号座位实际由页面引擎出牌(它会甩牌、成立 / 不成立都有),nn 与参照照样在每个决策点各选一手来比 ——
  * 专门用来覆盖「历史里有甩牌」的重放(rawLead 路径);纯 nn 自打几乎不甩牌。
- * v0.8.2 起每个决策点还查教练那条路(NOCOACH=1 关掉):结果带的概率自洽(top[0] = 选中的那手、p = probOf(选中) = top[0].p、
+ * v0.8.4 起每个决策点还查教练那条路(NOCOACH=1 关掉):结果带的概率自洽(top[0] = 选中的那手、p = probOf(选中) = top[0].p、
  * top 按概率降序、0 < p ≤ 1),coachEval(view, plays)(单独的策略对象)选的牌和概率与牌桌决策一致(over/trunc 单独计)。 */
 'use strict';
 const fs=require('fs'), vm=require('vm'), path=require('path');
