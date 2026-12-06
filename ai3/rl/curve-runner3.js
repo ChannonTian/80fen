@@ -6,7 +6,7 @@
 const fs=require('fs'), path=require('path'), cp=require('child_process');
 const arg=(k,d)=>{ const a=process.argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const ROOT=path.resolve(arg('root','ai3/out/rl')), N=+arg('n','4000'), GUARD=+arg('guard','-3'), MD=arg('md',''), REF=arg('ref','ai3/out/ref3'), OLDH=arg('oldhtml','ai3/out/old-v0767.html'), ENG=+arg('eng','350');
-const SKIPENG=arg('noeng','0')==='1';
+const SKIPENG=arg('noeng','0')==='1', NEWH=arg('newhtml','80fen-test.html');   // --newhtml(2b 加):ai-h2h 新方页面用一份冻结的拷贝(默认 = 工作区里的 80fen-test.html,与原来相同)
 const REPO=path.resolve(__dirname,'..','..');
 const TSV=path.join(ROOT,'curve.tsv'), HDR='ckpt\titer\tgames\twall\tref_pts\tref_se\tref_lv\tref_lvse\teng_pts\teng_se\teng_lv\teng_lvse\n';
 if(!fs.existsSync(TSV)) fs.writeFileSync(TSV,HDR);
@@ -23,7 +23,7 @@ for(;;){
   try{ b=JSON.parse(run(process.execPath,['ai3/rl/eval-vs3.js',`--new=${cd}`,`--old=${REF}`,'--seed0=100000000',`--n=${N}`]).split('\n')[0]); }catch(e){ log('eval-vs 失败 '+e.message.slice(0,200)); sleep(60000); continue; }
   log(`${name} 对参考三件套:${b.pts.toFixed(2)} ±${b.ptsSE.toFixed(2)} 分/局`);
   if(!SKIPENG){
-    try{ const out=run(process.execPath,['test/ai-h2h.js','80fen-test.html',OLDH,String(ENG)],{SEED0:'1000000',OPEN:'real',PNET:path.join(cd,'play'),PBID:path.join(cd,'bid'),PBURY:path.join(cd,'bury')});
+    try{ const out=run(process.execPath,['test/ai-h2h.js',NEWH,OLDH,String(ENG)],{SEED0:'1000000',OPEN:'real',PNET:path.join(cd,'play'),PBID:path.join(cd,'bid'),PBURY:path.join(cd,'bury')});
       const m=out.match(/新版净胜 ([-+\d.]+) 分\/局\s+\(SE ([\d.]+)/), l=out.match(/新版净升 ([-+\d.]+) 级\/局\s+\(SE ([\d.]+)/), g=out.match(/内核同步不符 (\d+)/);
       a={pts:+m[1],ptsSE:+m[2],lv:+l[1],lvSE:+l[2],nsync:g?+g[1]:null};
     }catch(e){ log('h2h 失败 '+e.message.slice(0,200)); }

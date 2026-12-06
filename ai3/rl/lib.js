@@ -2,7 +2,7 @@
  * 开局(发牌 + 亮主 + 埋底)用现引擎(约 1.5 ms/副),打牌阶段用内核 + 网络。 */
 'use strict';
 const fs=require('fs'), path=require('path');
-const K=require('../kernel.js'), F=require('../feat.js'), Net=require('../net.js'), NetPolicy=require('../policy.js');
+const K=require('../kernel.js'), F=require('../feat.js'), Net=require('../net.js'), NetPolicy=require('../policy.js'), Prior=require('../prior.js');
 const SUITC='SHDC';
 const EPS=0.008;                                   // = 80fen-test.html AIP.egPointsEps
 
@@ -62,6 +62,7 @@ function evalPolicy(pol,st){
   if(n<=1) return n;
   const seat=st.cur;
   F.stateFeat(st,seat,pol.S,0);
+  if(pol.net.prior) Prior.fill(pol.S,F.SD);          // 2b-prior:只有带 prior 的网络才算(S 缓冲区多 216 字节,记录时一起存)
   const ctx=F.decisionCtx(st,seat), P=K.pos, C=pol.C;
   for(let i=0;i<n;i++) F.candFeat(ctx,pol.buf,P[i],C,i*F.CD);
   pol.net.scores(pol.S,C,n,pol.sc);

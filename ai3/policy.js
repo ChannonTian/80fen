@@ -2,12 +2,12 @@
  *   const P=new NetPolicy(net,rng);  const i=P.choose(st);   // st:内核状态,轮到 st.cur
  *   选中的候选在 P.buf / K.pos[i](len,牌种…),交给 K.playLead / K.playFollow。 */
 'use strict';
-const K=require('./kernel.js'), F=require('./feat.js');
+const K=require('./kernel.js'), F=require('./feat.js'), Prior=require('./prior.js');
 const NCMAX=1024;
 class NetPolicy{
   constructor(net,rng){
     this.net=net; this.rng=rng||K.makeRng(1);
-    this.buf=new Uint8Array(1<<16); this.S=new Uint8Array(F.SD); this.C=new Uint8Array(NCMAX*F.CD); this.sc=new Float32Array(NCMAX);
+    this.buf=new Uint8Array(1<<16); this.S=new Uint8Array(F.SD+(net.prior?Prior.PD:0)); this.C=new Uint8Array(NCMAX*F.CD); this.sc=new Float32Array(NCMAX);   // 带 prior 的网络:S 后面接 216 个先验输入(ai3/prior.js)
     this.stat={lead:0,follow:0,over:0,trunc:0};
   }
   /* 返回候选下标(K.pos[i] 是它在 this.buf 里的起点);返回前已把候选集定好 */
@@ -26,6 +26,7 @@ class NetPolicy{
     if(n<=1) return 0;
     const seat=st.cur;
     F.stateFeat(st,seat,this.S,0);
+    if(this.net.prior) Prior.fill(this.S,F.SD);
     const ctx=F.decisionCtx(st,seat), K_=K.pos, C=this.C;
     for(let i=0;i<n;i++) F.candFeat(ctx,this.buf,K_[i],C,i*F.CD);
     this.net.scores(this.S,C,n,this.sc);

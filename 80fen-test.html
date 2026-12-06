@@ -829,7 +829,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.3(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.4(测试版)</div>
 
 
 <script>
@@ -8283,6 +8283,7 @@ const secs=(v,fallback)=>1000*Math.max(0,(typeof v==='number'&&isFinite(v))?v:fa
  * 只换「做决定」的那几个入口:抢亮/加固打分、扣底、领出、跟牌。规则判定(合法性、
  * 甩牌检查、胜负结算)永远是当前版 —— 旧 AI 出了现行规则不认的牌,出牌处已有兜底。
  * 教练(问教练、失误反馈)也固定用当前版:它是标尺,不跟着座位换。
+ * (v0.8.4:你这一家托管用的是网络时,教练**推荐**的换成网络那手,标尺仍是当前版,见 COACH_NET 段。)
  * 选了还没加载完(或加载失败)的座位,这期间按内置引擎出,见 eng()。 */
 /* 正式版不要这一套(产品方,v0.7.30:「正式版不需要」)。跟 LSP 一样按**文件名**认身份,不写成常量 ——
  * 晋级是整份复制 + 改两处标记,这里要是第三处得手改的东西,迟早有一次会忘。
@@ -8293,7 +8294,7 @@ const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?locatio
  * 老存档里的 '' 自动跟着换;手选过 'nn-rl1' 的(v0.7.68),它已不在 ENGINE_VERSIONS 里,回落到 '' —— 还是默认网络。
  * v0.8.1 起默认 = nn-rl2(阶段 3 联合训练终轮 c0773):亮主 / 扣底 / 出牌三个网络都由网络决定
  * (v0.8.0 的 nn-rl1 只管出牌,亮主 / 扣底按内置引擎)。亮主网络只出「裸判断」declPre(ctx) → {re,d},骰子仍由本页 aiDeclThink 掷
- * (语义与 ai3/opening.js applyDice 逐字一致);扣底网络 = aiDiscard。低分造反 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎),
+ * (语义与 ai3/opening.js applyDice 逐字一致);扣底网络 = aiDiscard。低分造反 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎;v0.8.4 起教练推荐网络那手,见 COACH_NET 段),
  * 网络没加载完或加载失败时(或任何一次异常)也按它出。没有 declPre 的引擎(内置、历史版本模块)走原来的路径,一个字没变。
  * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
 const DEFAULT_ENGINE='nn-rl2';
@@ -8423,7 +8424,7 @@ function openSettings(){
        <select id="stEng${s}"><option value="">默认:策略网络</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
     `默认 = 策略网络 nn-rl2:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络),不给出牌理由;第一次打开要下载约 14 MB,下完之前按内置引擎出。`+
-    `低分造反、规则判定和教练仍按内置引擎(v0.7.67 的手写引擎)。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
+    `低分造反和规则判定仍按内置引擎(v0.7.67 的手写引擎);教练推荐网络会出的那手(你这一家选了历史版本、或网络还没下完时按内置引擎),理由和「约亏几分」仍按内置引擎算。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
     `v0.5.7 = 0.5 系列最后一版(0.6.x 当年没有单独存下来)。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+
     `<div class="setSection">牌谱</div>`+
@@ -8657,6 +8658,128 @@ function saveC(){ try{ localStorage.setItem(LSP+'coach',JSON.stringify(C)); }cat
 // (领出含牌权战略值,量纲约为跟牌 4 倍),收官推演局面按「净升级 × 40 分」折算。
 const GAP_THR={'高':6,'中':12,'低':22,'关':Infinity};
 const desc=cards=>cards.map(miniName).join('+');
+/* ==== COACH_NET 段开始:教练跟网络(v0.8.4)====
+ * 产品方:「教练理由改进」。v0.8.0 起 AI 用策略网络出牌(v0.8.1 起 nn-rl2),教练却还在推荐、讲解内置引擎那一手 ——
+ * 网络整局比内置引擎强约 12.7 分,于是教练推荐 AI 自己不会出的牌,又把 AI 会出的牌判成失误。
+ * COACH_NET=1:你这一座托管用的引擎(eng(HUMAN))是就绪的网络模块(带 coachEval)时 ——
+ *   · 推荐 = 网络在你这一座会出的那手;它的概率 p 是同一次前向的 softmax(engines/build-nn.js netPick);
+ *   · 理由 = 内置引擎候选表里这一手自带的理由(块① coachReason 的改口照用);候选表里没有 → 按事实说一句(coachNetSay);
+ *   · 分差仍是块① 的标尺:coachEval* / coachJudge* 传 adv = netAdv —— 引擎的候选表、推演原样,只把「首选」换成网络那手
+ *     (分、类别、理由跟着换);收官推演没搜到网络那手时,带上它再搜一次;
+ *   · 「也可以」= 出了也不会被报失误的那几手:引擎分差在 okThr 以内(含引擎打分比网络那手还高的 —— 只说「也可以」,不说「更好」),
+ *     或网络给它的概率 ≥ 0.2;按网络的概率排;
+ *   · 把握看网络:p ≥ 0.8 高(「最佳」)、0.5~0.8 中、< 0.5 低(「我会出」;低的另说一句两可);
+ *   · 失误反馈见 coachNetVerdict:⚠️ 要引擎分差过门槛**且**网络也觉得你这手不像话(p < 0.2)。
+ * 其他情况(内置引擎、历史版本、权重没到 / 加载失败、网络这一手重建不了或给出不合法的牌)一律走原来那条路,一个字不变;
+ * COACH_NET=0 = v0.8.1 的教练。
+ * 这一段只用块① 的函数(不碰 DOM、G、eng),test/coach-net-audit.js 原样抽出来在 Node 里跑(按这两行标记找)。 */
+const COACH_NET=1;
+const COACH_NET_P={warn:0.2, rare:0.05, sure:0.6, high:0.8, mid:0.5};
+const coachNetConf=p=>p>=COACH_NET_P.high?'high':p>=COACH_NET_P.mid?'mid':'low';
+const coachNow=()=>(typeof performance!=='undefined'?performance:Date).now();
+// 同一手:按花色点数比(两张一样的 ♠5 是同一手;块① coachSame 按 id 比)
+const coachSameT=(a,b)=>{ const k=cs=>cs.map(c=>c.suit+c.rank).sort().join(); return a.length===b.length&&k(a)===k(b); };
+// 引擎候选表里没有的一手:按事实说意图(事实那句由界面的 factText 接在后面)
+function coachNetLeadSay(view,cards){
+  const t=view.trump, cl=classify(cards,t);
+  if(!cl) return '领这一手';
+  if(cl.type==='throw') return '一次甩出这几组';
+  const f=coachFacts(view,[],cards), kind=cl.type==='pair'?'对子':cl.type==='tractor'?'拖拉机':'';
+  if(cl.suit==='T'){
+    if(f.boss) return kind?`领主${kind},别家压不住`:'领大主,稳拿这一墩';
+    return kind?`领主${kind}`:coachSmall(cards[0],t)?'领小主':'领主';
+  }
+  if(!f.out) return '这门别家都没有了 —— 对手可以用主毙,也可以垫牌';
+  if(f.boss){
+    const s=kind?`领这门压不住的${kind}`:'领这门最大的一张';
+    return f.oppVoid.length?s+' —— 但已有对手断了这门,可能被毙':s;
+  }
+  return kind?`领${kind}`:coachSmall(cards[0],t)?'小牌探路':'探路';
+}
+// 跟牌:块① 按事实重写的那句;「我估计……保不住」是引擎生成器的说法,网络的理由我们不知道,去掉
+function coachNetSay(view,plays,cards){
+  if(!plays||!plays.length) return coachNetLeadSay(view,cards);
+  return coachFollowReasonRewrite(view,plays,cards,coachFacts(view,plays,cards),'best','').replace(/ —— 我估计.*$/,'');
+}
+/* netAdv:块① 的 adv(aiChooseLead / aiChooseFollow 的结果)把首选换成网络那手。nn = eng(HUMAN)。
+ * 返回 null = 走原来那条路。netAdv.net = {p, n, top, probOf, conf, agree(与引擎首选同一手), engCards, ms}。
+ * E0:已经算好的引擎结果(只有 Node 里的验收尺子传,省一次引擎;界面不传)。 */
+function coachNetAdv(nn,view,plays,E0){
+  if(!COACH_NET||!nn||typeof nn.coachEval!=='function') return null;
+  plays=plays||[];
+  const t0=coachNow(), isLead=!plays.length, t=view.trump;
+  const N=nn.coachEval(view,plays);
+  if(!N||!N.cards||!N.cards.length) return null;
+  // 规则以页面为准:网络给的牌这一墩出不了,就不拿它当建议
+  if(isLead?!classify(N.cards,t):!isLegalFollow(view.hand,classify(plays[0].cards,t),N.cards,t)) return null;
+  const E=E0||(isLead?aiChooseLead(view):aiChooseFollow(view,plays));
+  const pool=(isLead?E.all||E.cands:E.cands)||[];
+  const agree=coachSameT(E.cards,N.cards);
+  let A;
+  if(agree) A={...E};
+  else{
+    const hit=pool.find(c=>coachSameT(c.cards,N.cards));
+    // 引导罚分(feedPlan 的 steer)不是这手真实亏多少(块① coachEvalFollow 评你出的牌时也加回去)
+    if(hit) A={...E,...hit,cards:hit.cards,score:hit.score+(hit.steer||0),steer:0};
+    else if(isLead) A={cands:E.cands,all:E.all,eg:E.eg,relIntoVoid:E.relIntoVoid,cards:N.cards,
+                       reason:coachNetSay(view,plays,N.cards),score:coachLeadScoreFull(view,N.cards,E).score};
+    else{
+      const r=aiChooseFollow(view,plays,N.cards);   // 候选外的出法:放进引擎同一条候选流水线打分(同块① coachEvalFollow)
+      A={cands:E.cands,ctx:E.ctx,eg:E.eg,cards:N.cards,cat:r.extraCat,score:r.extraScore+(r.extraSteer||0),
+         reason:coachNetSay(view,plays,N.cards)};
+    }
+    // 收官推演没搜到网络那手:带上它再搜一次(同一批抽样世界的种子;候选数仍不超过 egMaxCands)
+    if(E.eg&&!E.eg.some(o=>coachSameT(o.cards,A.cards))){
+      const list=[{cards:A.cards}].concat(pool.filter(c=>!coachSameT(c.cards,A.cards))).slice(0,AIP.egMaxCands);
+      A.eg=endgameSearch(view,isLead?null:plays,list)||E.eg;
+    }
+  }
+  A.net={p:N.p,n:N.n,top:N.top,probOf:N.probOf,conf:coachNetConf(N.p),agree,engCards:E.cards,ms:coachNow()-t0};
+  return A;
+}
+// 首选的理由:引擎说「但其他领法更亏」只在它自己也选这手时成立
+function coachNetBestSay(view,plays,NA){
+  const say=coachReason(view,plays,{cards:NA.cards,reason:NA.reason,tier:'best'});
+  return NA.net.agree?say:say.replace(/,但其他领法更亏$/,'');
+}
+/* 你出的这一手怎么说。返回 {ev, kind, pY(网络给你这手的概率;不在候选里 → null), pN, feedKnown}:
+ *   'warn'  ⚠️ 计入失误:引擎分差(你这手 vs 网络那手)> 门槛,且网络给你这手的概率 < 0.2(不在网络候选里 → 只看分差);
+ *           命中两类已知短板(跨阶梯线你抢了 / 垫给队友的分夹着已断门的下家)照旧改成 'doubt'(存疑,不计入);
+ *   'net'   🤔 不计入:不算失误,但网络几乎不会这么出(< 0.05)而且很确定自己那手(≥ 0.6);
+ *           而且引擎尺上也比网络那手差、差过「也可以」的线(coachOkThr)—— 不然同一手会先被列成「也可以」、出了又被 🤔
+ *           (主会话 12-06:不加这条每局 2.73 次、续打量不出好处;加了每局约 0.2 次)。
+ *   null    不说话。 */
+function coachNetVerdict(view,plays,sel,thr,NA){
+  plays=plays||[];
+  const isLead=!plays.length;
+  const ev=isLead?coachEvalLead(view,sel,NA):coachEvalFollow(view,plays,sel,NA);
+  const out={ev,kind:null,pY:null,pN:NA.net.p,feedKnown:false};
+  if(coachSameT(sel,NA.cards)) return out;
+  const pY=out.pY=NA.net.probOf(sel);
+  const feedOK=!isLead&&!!ev.feedDoubt&&coachFeedOK(view,plays,ev.adv,sel);
+  const feedKnown=out.feedKnown=feedOK&&!!ev.feedDoubt.known;
+  if(ev.gap>thr&&!(feedOK&&!feedKnown)&&(pY==null||pY<COACH_NET_P.warn)){
+    const youTake=!isLead&&currentWinner(plays.concat([{seat:view.seat,cards:sel}]),view.trump).seat%2===view.seat%2;
+    out.kind=(ev.ladder&&youTake)||feedKnown?'doubt':'warn';
+  }else if(pY!=null&&pY<COACH_NET_P.rare&&NA.net.p>=COACH_NET_P.sure&&ev.gap>coachOkThr(thr)) out.kind='net';
+  return out;
+}
+/* 建议单(网络那条路):首选 = 网络那手;其余一律「也可以」(块① coachOptions 的 rule 档:不出「并列最佳」)——
+ * 引擎分差在 okThr 以内、或网络概率 ≥ 0.2 的;网络候选里概率 ≥ 0.2、引擎候选表里没有的也补进来(理由按事实说)。
+ * 合并、事实、白送对手分的不列,都照块① coachOptions;按网络的概率排,最多 max 个。 */
+function coachNetOptions(view,plays,J,okThr,max){
+  const N=J.net, follow=!!(plays&&plays.length), pOf=cs=>N.probOf(cs)||0;
+  const alts=J.alts.filter(a=>a.delta<=okThr||pOf(a.cards)>=COACH_NET_P.warn
+    ||follow&&!!J.feedDoubt&&coachFeedOK(view,plays,J.adv,a.cards));
+  for(const x of N.top.slice(1))
+    if(x.p>=COACH_NET_P.warn&&!coachSameT(x.cards,J.adv.cards)&&!alts.some(a=>coachSameT(a.cards,x.cards)))
+      alts.push({cards:x.cards,reason:coachNetSay(view,plays,x.cards),delta:0});
+  const opts=coachOptions(view,plays,{...J,alts,rule:true},Infinity,99);
+  if(opts.length&&opts[0].tier==='best'&&!N.agree) opts[0].say=opts[0].say.replace(/,但其他领法更亏$/,'');
+  const pr=o=>Math.max(pOf(o.cards),...o.same.map(pOf));
+  return opts.slice(0,1).concat(opts.slice(1).sort((a,b)=>pr(b)-pr(a)||a.delta-b.delta)).slice(0,max);
+}
+/* ==== COACH_NET 段结束 ==== */
 function viewFor(seat){
   return {seat,hand:G.hands[seat],trump:G.trump,declSeat:G.declSeat,
           history:[...G.tricks.flatMap(t=>t.plays),...G.trick],
@@ -9225,7 +9348,8 @@ function humanPlay(){
             const pf=Math.round(100*(1-odds.pOk));
             more=pf>=50?`出牌前按记牌就能估到:这手约 <b>${pf}%</b> 甩不成。`
                        :`出牌前按记牌估,这手约 ${pf}% 甩不成 —— 这次是赌输了。`;
-            const best=coachJudgeLead(v0).adv.cards;
+            const NA0=coachNetAdv(eng(HUMAN),v0,[]);      // v0.8.4:「我会出」= 网络那手(COACH_NET 段);不走网络就是引擎首选
+            const best=NA0?NA0.cards:coachJudgeLead(v0).adv.cards;
             if(!coachSame(best,sel)&&!coachSame(best,chk.forced)) more+=`我会出 <b>${desc(best)}</b>。`;
           }
           coachSay(G.tricks.length+1,
@@ -9251,7 +9375,10 @@ function humanPlay(){
     }
   }
   // ---- 教练:失误反馈(同一张候选表上对账,见块① coachEvalFollow) ----
-  if(C.on && GAP_THR[C.gapSens]<Infinity && G.phase==='play'){
+  // v0.8.4:你这一座托管用的是网络 → 首选换成网络那手,判定见 COACH_NET 段 coachNetVerdict;否则下面原来那条路一个字没变
+  const NA=C.on&&GAP_THR[C.gapSens]<Infinity&&G.phase==='play'?coachNetAdv(eng(HUMAN),viewFor(HUMAN),G.trick):null;
+  if(NA){ if(!coachNetFeedback(sel,NA)) return; }
+  else if(C.on && GAP_THR[C.gapSens]<Infinity && G.phase==='play'){
     const view=viewFor(HUMAN);
     const isLead=G.trick.length===0;
     const ev=isLead?coachEvalLead(view,sel):coachEvalFollow(view,G.trick,sel);
@@ -9287,6 +9414,43 @@ function humanPlay(){
   recordUndoPoint();
   playCards(HUMAN,sel,'h',meta);
 }
+/* 失误反馈(网络那条路,v0.8.4;判定见 COACH_NET 段 coachNetVerdict)。返回 false = 严格模式下你选了不出这手。
+ *   ⚠️ 计入失误、记进 coachNotes(局末复盘按分差取前 3);存疑的(两类已知短板)照旧记成 doubt;
+ *   🤔 'net'(网络几乎不会这么出、但算不出差多少)只在消息流里说一句,**不进 coachNotes** —— 不进复盘的失误单,也不算「存疑」。 */
+function coachNetFeedback(sel,NA){
+  const view=viewFor(HUMAN), plays=G.trick, thr=GAP_THR[C.gapSens], t0=coachNow();
+  const V=coachNetVerdict(view,plays,sel,thr,NA);
+  coachMsLog(NA.net.ms+coachNow()-t0);
+  // 浏览器测试(test/coach-net-e2e.js)对账用:最近一次判定
+  window.__coachLast={no:G.tricks.length+1,kind:V.kind,pY:V.pY,pN:V.pN,gap:V.ev.gap,thr,net:NA.cards.map(c=>c.id),my:sel.map(c=>c.id)};
+  if(!V.kind) return true;
+  const ev=V.ev, best=NA, no=G.tricks.length+1;
+  const bestSay=coachNetBestSay(view,plays,NA);
+  if(V.kind==='net'){
+    coachSay(no,`🤔 你出 ${desc(sel)},我会出 <b>${desc(best.cards)}</b> —— ${bestSay}。<br>`+
+      `<span class="dim">这样出我很少见;按我的估算差得不多,不到算失误的线,不计入失误。</span>`,'doubt');
+    log(`教练(第${no}墩):你出 ${desc(sel)},我会出 ${desc(best.cards)} — ${bestSay}(不计入)`);
+    return true;
+  }
+  const feed=V.feedKnown?feedDoubtLine(view,ev.feedDoubt):null, doubt=V.kind==='doubt';
+  const note={no,my:sel.slice(),best:best.cards.slice(),gap:ev.gap,reason:bestSay,
+              unit:ev.unit,doubt,ladder:ev.ladder,feed};
+  G.coachNotes.push(note);
+  if(doubt){
+    coachSay(no,`🤔 你出 ${desc(sel)},我会出 <b>${desc(best.cards)}</b> —— ${bestSay}。<br>`+
+      `但${doubtWhy(note)},<b>这一手存疑,不计入你的失误</b>。`,'doubt');
+  }else{
+    if(C.strict && ev.gap>thr*1.6 &&
+       !confirm(`教练:更好的是 ${desc(best.cards)} —— ${bestSay}\n仍要出这手吗?`)){ G.coachNotes.pop(); return false; }
+    sndOops();
+    coachSay(no,`⚠️ 你出 ${desc(sel)},更好的是 <b>${desc(best.cards)}</b> —— ${bestSay}`+
+      `<div class="dim">按我的估算,比建议的那手约亏 ${Math.round(ev.gap)} 分${ev.unit==='eg'?'(收官按推演折算,只算推演有把握的那部分)':''}</div>`,'warn');
+  }
+  log(`教练(第${no}墩):你出 ${desc(sel)},建议 ${desc(best.cards)} — ${bestSay}${doubt?'(存疑)':''}`);
+  return true;
+}
+// 教练每次评估的耗时(网络 + 引擎 + 判定,毫秒;浏览器测试读 window.__coachMs)
+function coachMsLog(ms){ const a=(window.__coachMs=window.__coachMs||[]); a.push(Math.round(ms*10)/10); if(a.length>500) a.shift(); }
 function humanMeta(sel){
   const m={};
   if(G.hintCards&&G.hintCards.size===sel.length&&sel.every(c=>G.hintCards.has(c.id))) m.hint=1;
@@ -9432,9 +9596,11 @@ function suggestHTML(view,plays,J){
   const forced=coachForced(view,plays);
   if(forced) return `<div class="cSec">没得选</div><div>${FORCED_WHY[forced]},只能出 <b>${desc(J.adv.cards)}</b>。</div>`;
   // 「也可以」:与首选相差不到 6 分(且不超过失误门槛),白送对手分的不列 —— 见块① coachOptions
-  const opts=coachOptions(view,plays,J,coachOkThr(GAP_THR[C.gapSens]),3);
+  // v0.8.4 网络那条路(J.net):见 COACH_NET 段 coachNetOptions;首选标签看网络的把握(高 =「最佳」,中 / 低 =「我会出」)
+  const NJ=J.net||null;
+  const opts=NJ?coachNetOptions(view,plays,J,coachOkThr(GAP_THR[C.gapSens]),3):coachOptions(view,plays,J,coachOkThr(GAP_THR[C.gapSens]),3);
   const tied=opts.some(o=>o.tier==='tie');
-  const tagOf=o=>o.tier==='ok'?'也可以':(tied?'并列最佳':'最佳');
+  const tagOf=o=>o.tier==='ok'?'也可以':NJ?(NJ.conf==='high'?'最佳':'我会出'):(tied?'并列最佳':'最佳');
   const ob=obligationNote(view,plays);
   let h=`<div class="cSec">建议</div>`+(ob?`<div class="dim">${ob}</div>`:'');
   h+=opts.map(o=>{
@@ -9443,7 +9609,8 @@ function suggestHTML(view,plays,J){
     return `<div class="opt"><b>${names}</b> <span class="tag ${o.tier==='ok'?'ok':'top'}">${tagOf(o)}</span>`+
       `<div class="dim">${o.say}${ft?`。${ft}`:''}</div></div>`;
   }).join('');
-  if(opts.length===1&&J.alts.length&&!J.feedDoubt) h+=`<div class="dim">其他出法我都不推荐。</div>`;
+  if(NJ&&NJ.conf==='low') h+=`<div class="dim">这一手我拿不太准,两可${opts.length>1?' —— 和上面「也可以」的差不多':''}。</div>`;
+  else if(opts.length===1&&J.alts.length&&!J.feedDoubt) h+=`<div class="dim">其他出法我都不推荐。</div>`;
   // v0.7.62:首选是甩牌 —— 说清按记牌估的成功率、甩不成会出哪一组(以前直接把「约 100% 会被拦下」的甩牌当首选推荐)
   if(!plays||!plays.length){ const o=coachThrowOdds(view,J.adv.cards);
     if(o&&o.pOk-o.pRuff<0.8){ const fail=1-o.pOk;
@@ -9512,8 +9679,12 @@ function askCoach(){
   if(G.quiz){ const m=chat.find(x=>x.id===G.quiz.mid);
     if(m&&m.quiz.state==='open'){ activeTab='coach'; chatStick=true; render(); return; } }
   const view=viewFor(HUMAN), plays=G.trick.slice(), no=G.tricks.length+1;
-  const J=plays.length?coachJudgeFollow(view,plays):coachJudgeLead(view);
+  // v0.8.4:你这一座托管用的是网络 → 推荐、提示、出题都围着网络那手(COACH_NET 段);否则 NA = null,与原来一样
+  const t0=coachNow(), NA=coachNetAdv(eng(HUMAN),view,plays);
+  const J=plays.length?coachJudgeFollow(view,plays,NA||undefined):coachJudgeLead(view,NA||undefined);
+  if(NA){ J.net=NA.net; J.conf=NA.net.conf; }
   const advice=suggestHTML(view,plays,J), hint=J.adv.cards.map(c=>c.id);
+  if(NA) coachMsLog(coachNow()-t0);
   const Q=C.quiz&&!coachForced(view,plays)?quizFor(view,plays,{cards:J.adv.cards,facts:coachFacts(view,plays,J.adv.cards)}):null;
   if(Q){
     const m=coachSay(no,`先考你:${Q.q}`,'quiz');
