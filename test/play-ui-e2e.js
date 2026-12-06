@@ -134,6 +134,9 @@ function audit(){
       if(a.closest('.player,.my-play')&&a.closest('.player,.my-play')===b.closest('.player,.my-play'))continue;
       // 收墩的戳本来就盖在赢的那摞上
       if([a,b].some(x=>x.classList.contains('winner-label')&&[a,b].some(y=>y.id==='p'+x.dataset.seat)))continue;
+      // 竖屏对家那摞张数多时横跨整桌(v0.8.5):上下家名牌可以盖住两头几张牌的下半截,只要每张左上角的点数 + 花色(0.78 张牌宽)露在名牌上面
+      {const pl=[a,b].find(x=>x.id==='p2'),lb=[a,b].find(x=>x.classList.contains('player-label'));
+        if(pl&&lb&&!game.classList.contains('m-l')){const c0=pl.firstElementChild,cw=c0?c0.offsetWidth:0;if(cw&&R(pl).top+cw*0.78<=R(lb).top+1)continue;}}
       if(inter(R(a),R(b),3))out.push(`压住了:${name(a)} / ${name(b)}`);}
     // 桌上每一摞:相邻两张错开至少 0.3 张牌宽,左上角的点数和花色要露出来(甩牌多张时不能叠成一条)
     // 量排版位置(offsetLeft / offsetWidth):牌刚落桌时有缩放的入场动画,外框量出来忽大忽小

@@ -829,7 +829,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.4(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.5(测试版)</div>
 
 
 <script>
@@ -11159,6 +11159,7 @@ function layoutTable(){
     P.E={x:xE,y:ySide,align:'r',max:eHard};
     /* 对家那摞和下家那摞共用 [x0, xE],我那摞和上家那摞共用 [xW, x1],各按张数分(见 stampPiles) */
     TB.lane={x0:x0,xE:xE,x1:x1,xW:xW,wHard:wHard,eHard:eHard,sCap:sCap};
+    TB.nWide=null;
     TB.bz=BZ?JSON.stringify(BZ):'';
     TB.center={x:aw/2,y:ah/2};
     TB.slot={x:x1-tcw,y:yS};
@@ -11186,6 +11187,13 @@ function layoutTable(){
     place(lab.S,xW,yS+th-lh);
     var sMax=Math.max(tcw,aw-2*(xW+lw.S+g));
     P.N={x:aw/2,y:yN,align:'c',max:nMax};
+    /* 对家那摞的另一种摆法(v0.8.5,产品方:竖屏对家甩 8 张看不清):上下家名牌和对家那摞同一行时,
+       对家那摞只能夹在两个名牌之间(390 宽约 150px),张数一多整摞缩成一条。其实名牌只和那摞最下面一小截同高 ——
+       张数多时让那摞横跨整张桌子,牌缩到底边停在名牌上面;stampPiles 两种摆法哪种牌更大用哪种 */
+    /* 矮的竖屏(375×667 这类)名牌几乎和那摞一样高,底边停在名牌上面就太小了:这时让名牌(z-index 在牌摞上面)
+       盖住两头几张牌的下半截 —— 认牌只看左上角的点数 + 花色(约 0.78 张牌宽高),只要这一角露在名牌上面就行 */
+    var labTop=ySide-lg-lh,cwClear=Math.floor((labTop-3-yN)/1.43);
+    TB.nWide=stacked?null:{max:aw-2*pad,cw:cwClear>=tcw*0.85?cwClear:Math.floor((labTop-3-yN)/0.78)};
     P.S={x:aw/2,y:yS,align:'c',max:sMax};
     P.W={x:xW,y:ySide,align:'l',max:reach};
     P.E={x:xE,y:ySide,align:'r',max:reach};
@@ -11222,11 +11230,18 @@ function stampPiles(){
     if(mx[k])a={x:a.x,y:a.y,align:a.align,max:mx[k]};
     /* 每张都要露出左上角的点数和花色(约 0.32 张牌宽);放不下时这一摞的牌整体缩小,不再叠成一条
        (产品方:甩 4、5 张时叠在一起看不见出了什么)。最小缩到 0.62 倍 */
-    var cw=tcw;
-    if(n>1){
-      step=Math.min(step0,(a.max-tcw)/(n-1));
-      if(step<tcw*0.32){cw=Math.max(Math.round(tcw*0.62),Math.floor(a.max/(1+0.32*(n-1))));step=Math.max(6,Math.min(cw*0.34,(a.max-cw)/(n-1)));}
-    }
+    var fit=function(max,cw0){   /* 宽 max 里摆 n 张、牌最大 cw0:返回 [牌宽, 间距] */
+      var cw=cw0,st=step0*cw0/tcw;
+      if(n>1){
+        st=Math.min(st,(max-cw0)/(n-1));
+        if(st<cw0*0.32){cw=Math.max(Math.round(tcw*0.62),Math.min(cw0,Math.floor(max/(1+0.32*(n-1)))));st=Math.max(6,Math.min(cw*0.34,(max-cw)/(n-1)));}
+      }
+      return [cw,st];
+    };
+    var f=fit(a.max,tcw);
+    /* 对家:夹在名牌之间缩得比「横跨整桌、底边停在名牌上面」还小,就换后一种(见 layoutTable 的 TB.nWide) */
+    if(k==='N'&&TB.nWide&&n>1&&f[0]<tcw){var f2=fit(TB.nWide.max,Math.min(tcw,TB.nWide.cw));if(f2[0]>f[0]){f=f2;a={x:a.x,y:a.y,align:a.align,max:TB.nWide.max};}}
+    var cw=f[0];step=f[1];
     if(cw<tcw)p.style.setProperty('--tcw',cw+'px');else p.style.removeProperty('--tcw');
     var w=n?cw+(n-1)*step:0;
     p.style.setProperty('--pstep',step+'px');
