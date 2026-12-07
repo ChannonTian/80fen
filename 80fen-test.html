@@ -829,7 +829,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.4(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.5(测试版)</div>
 
 
 <script>
@@ -8481,7 +8481,7 @@ function openSettings(){
     $('stRecHint').textContent=recStatus();
     $('stUndoBtn').disabled=!canUndo;
     $('stUndoHint').textContent=!S.allowUndo?'(关闭时没有任何入口,牌桌上也不会出现悔牌按钮)'
-      :canUndo?`可以悔回你上一手出牌之前(之后各家跟的牌一起撤掉);本局还能连续悔 ${G.undoStack.length} 手`
+      :canUndo?`可以悔回你上一手出牌之前(之后各家跟的牌一起撤掉;托管替你出的也算,悔了托管就关掉);本局还能连续悔 ${G.undoStack.length} 手`
       :'(现在没有可悔的上一手:还没出过牌,或这一局已经结束)';
     $('stRebel').value=S.fullRebel; $('stMin').value=S.aiThinkMin;
     $('stMax').value=S.aiThinkMax;  $('stHold').value=S.trickHold;
@@ -9289,6 +9289,9 @@ function scheduleHumanAuto(){
       G.autoTricks++;                       // 只数「AI 真替你做了选择」的那几墩
     }
     G.selected.clear(); G.hintCards=null;
+    /* 托管替你出的每一手也拍快照(v0.8.5,产品方:托管时也要能悔牌),悔牌回到这一手之前并关掉托管。
+       没开托管时「没得选」自动出的那手不拍:悔回去它会马上又自动出掉,反而退不到更早 */
+    if(G.auto) recordUndoPoint();
     playCards(HUMAN,cards,forced?'f':'a');
   }, forced?FORCED_MS:aiThinkMs());
 }
@@ -9469,13 +9472,16 @@ function recordUndoPoint(){
 function undoLastPlay(){
   if(!G||G.phase!=='play'||G.ended||!G.undoStack.length) return false;
   clearTimeout(G.aiTimer); clearTimeout(G.holdTimer);
-  const stack=G.undoStack, snap=stack.pop(), undos=G.undos+1;
+  const stack=G.undoStack, snap=stack.pop(), undos=G.undos+1, wasAuto=!!G.auto;
   G=Object.assign(snap,{undoStack:stack,aiTimer:null,holdTimer:null,declTimer:null,declTick:null,
                         undos, undoNext:true});    // 悔牌次数要跨过快照记下来,快照里的是旧值
+  /* 托管中悔牌:托管替你出的那手不满意 → 退回那一手之前、托管关掉,由你自己出(快照是托管开着时拍的,得显式关) */
+  G.auto=false;
   G.selected=new Set(); G.hintCards=null; G.quiz=null; G.awaitNext=false;
   { const f=getFlags(G.recId); if(f.some(x=>x.t>=G.tricks.length)) setFlags(G.recId,f.filter(x=>x.t<G.tricks.length)); }   // 撤掉的墩上的标记一起撤
   saveCheckpoint();      // 悔回去可能跨过了收墩,进度里不能留着已经撤掉的墩
-  render(); setMsg('已悔回上一手出牌前,重新选牌');
+  if(wasAuto) log('托管结束(悔牌)');
+  render(); setMsg(wasAuto?'已悔回你上一手出牌前,托管已关,重新选牌':'已悔回上一手出牌前,重新选牌');
   return true;
 }
 
@@ -11159,6 +11165,7 @@ function layoutTable(){
     P.E={x:xE,y:ySide,align:'r',max:eHard};
     /* 对家那摞和下家那摞共用 [x0, xE],我那摞和上家那摞共用 [xW, x1],各按张数分(见 stampPiles) */
     TB.lane={x0:x0,xE:xE,x1:x1,xW:xW,wHard:wHard,eHard:eHard,sCap:sCap};
+    TB.nWide=null;
     TB.bz=BZ?JSON.stringify(BZ):'';
     TB.center={x:aw/2,y:ah/2};
     TB.slot={x:x1-tcw,y:yS};
@@ -11186,6 +11193,13 @@ function layoutTable(){
     place(lab.S,xW,yS+th-lh);
     var sMax=Math.max(tcw,aw-2*(xW+lw.S+g));
     P.N={x:aw/2,y:yN,align:'c',max:nMax};
+    /* 对家那摞的另一种摆法(v0.8.5,产品方:竖屏对家甩 8 张看不清):上下家名牌和对家那摞同一行时,
+       对家那摞只能夹在两个名牌之间(390 宽约 150px),张数一多整摞缩成一条。其实名牌只和那摞最下面一小截同高 ——
+       张数多时让那摞横跨整张桌子,牌缩到底边停在名牌上面;stampPiles 两种摆法哪种牌更大用哪种 */
+    /* 矮的竖屏(375×667 这类)名牌几乎和那摞一样高,底边停在名牌上面就太小了:这时让名牌(z-index 在牌摞上面)
+       盖住两头几张牌的下半截 —— 认牌只看左上角的点数 + 花色(约 0.78 张牌宽高),只要这一角露在名牌上面就行 */
+    var labTop=ySide-lg-lh,cwClear=Math.floor((labTop-3-yN)/1.43);
+    TB.nWide=stacked?null:{max:aw-2*pad,cw:cwClear>=tcw*0.85?cwClear:Math.floor((labTop-3-yN)/0.78)};
     P.S={x:aw/2,y:yS,align:'c',max:sMax};
     P.W={x:xW,y:ySide,align:'l',max:reach};
     P.E={x:xE,y:ySide,align:'r',max:reach};
@@ -11222,11 +11236,18 @@ function stampPiles(){
     if(mx[k])a={x:a.x,y:a.y,align:a.align,max:mx[k]};
     /* 每张都要露出左上角的点数和花色(约 0.32 张牌宽);放不下时这一摞的牌整体缩小,不再叠成一条
        (产品方:甩 4、5 张时叠在一起看不见出了什么)。最小缩到 0.62 倍 */
-    var cw=tcw;
-    if(n>1){
-      step=Math.min(step0,(a.max-tcw)/(n-1));
-      if(step<tcw*0.32){cw=Math.max(Math.round(tcw*0.62),Math.floor(a.max/(1+0.32*(n-1))));step=Math.max(6,Math.min(cw*0.34,(a.max-cw)/(n-1)));}
-    }
+    var fit=function(max,cw0){   /* 宽 max 里摆 n 张、牌最大 cw0:返回 [牌宽, 间距] */
+      var cw=cw0,st=step0*cw0/tcw;
+      if(n>1){
+        st=Math.min(st,(max-cw0)/(n-1));
+        if(st<cw0*0.32){cw=Math.max(Math.round(tcw*0.62),Math.min(cw0,Math.floor(max/(1+0.32*(n-1)))));st=Math.max(6,Math.min(cw*0.34,(max-cw)/(n-1)));}
+      }
+      return [cw,st];
+    };
+    var f=fit(a.max,tcw);
+    /* 对家:夹在名牌之间缩得比「横跨整桌、底边停在名牌上面」还小,就换后一种(见 layoutTable 的 TB.nWide) */
+    if(k==='N'&&TB.nWide&&n>1&&f[0]<tcw){var f2=fit(TB.nWide.max,Math.min(tcw,TB.nWide.cw));if(f2[0]>f[0]){f=f2;a={x:a.x,y:a.y,align:a.align,max:TB.nWide.max};}}
+    var cw=f[0];step=f[1];
     if(cw<tcw)p.style.setProperty('--tcw',cw+'px');else p.style.removeProperty('--tcw');
     var w=n?cw+(n-1)*step:0;
     p.style.setProperty('--pstep',step+'px');
@@ -11517,7 +11538,7 @@ function syncControls(G){
   /* 低分造反的按钮原文很长(「完全造反(重新发牌,双方抢庄)」),桌心已有说明,按钮只留两个字 */
   var lr1=$('lr1');if(lr1&&lr1.textContent.length>4){lr1.title=lr1.textContent;lr1.textContent=/完全/.test(lr1.textContent)?'造反':'重发';}
   var undo=$('btnUndo');
-  var can=!!(window.__canUndo&&window.__canUndo())&&!G.auto;
+  var can=!!(window.__canUndo&&window.__canUndo());   /* v0.8.5 起托管中也能悔(悔了就关掉托管) */
   undo.hidden=!can;
   var myTurn=!G.ended&&G.phase==='play'&&G.trick.length<4&&(G.leader+G.trick.length)%4===0;
   $('btnPlay').classList.toggle('ready',myTurn&&!G.auto);
