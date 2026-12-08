@@ -143,4 +143,11 @@ if(cflagged.length){
   if(args.includes('--flags')) for(const {r} of cflagged) for(const f of r.coachFlags)
     console.log(`  ${String(r.id).slice(0,8)} ${r.nick||String(r.pid||'').slice(0,8)} 第 ${r.no} 局 ${f.t==null?'复盘':'第 '+(f.t+1)+' 墩'} [${f.kind||'提醒'}] ${f.text.slice(0,60)}${f.note?' ← '+f.note:''}`);
 }
+const bflagged=good.filter(({r})=>r.buryFlag&&typeof r.buryFlag==='object');   // 扣底标记(v0.8.6)
+if(bflagged.length){
+  const SN=['南','东','北','西'],cs=x=>{const S={S:'♠',H:'♥',D:'♦',C:'♣',X:''}[x[0]],n=+x.slice(1);return x[0]==='X'?(n===16?'大王':'小王'):S+({11:'J',12:'Q',13:'K',14:'A'}[n]||n);};
+  console.log(`\n扣底标记:${bflagged.length} 局`+(args.includes('--flags')?'':'(加 --flags 逐条列出)'));
+  if(args.includes('--flags')) for(const {r} of bflagged)
+    console.log(`  ${String(r.id).slice(0,8)} ${r.nick||String(r.pid||'').slice(0,8)} 第 ${r.no} 局 ${SN[r.declSeat]}${r.declSeat===r.human?'(人)':''} 扣 ${(r.buried||[]).map(cs).join(' ')}${r.buryFlag.note?' ← '+r.buryFlag.note:''}`);
+}
 console.log('\n用作「真人数据」时建议:只取 by=h 的手;重打(replay)的局人可能已见过牌,另算;照提示出(hint)的手算半个 AI 决定。');
