@@ -13,6 +13,7 @@
     10-31 起 e2e 掐断到 script.google.com 的请求;读牌谱的工具用 `test/records-filter.js` 的 `isTestGame` 剔掉,`records-check` 单列「自动测试局」。表里那些行删不删都行。新写的浏览器整局测试要照样拦上传。
 - **v0.7.48 改了脚本(出牌标记):** 表头最后多一列「标记」(旧表第一次收到请求时自动补列);同一个 id 再传、而且带 `flags`(玩家打完一局再去标某一手),
   覆盖那一行的 JSON 和「标记」列,回 `upd:[id]`;只认同一个匿名编号。**要粘进 Apps Script 并发「新版本」**,旧脚本会把这种重传当重复丢掉(本机和「导出」里的还在)。
+- **v0.8.6 改了脚本(扣底标记,可选):** 牌谱多了 `buryFlag`。旧脚本照样收、照样按 `flags` 覆盖那一行,`buryFlag` 在 JSON 里不会丢;新脚本只是多查一下 `buryFlag` 的格式,并把「扣底「…」」写进「标记」列。不换也行,换了表里一眼看得到。
 - **验证线上脚本版本不用写数据:** POST 一条 `{"fmt":"80fen-record-2","id":"probe-x","pid":"probe","partial":true,"tricks":[{"plays":[]}]}`,新脚本回 `why:"tricks"`,旧脚本回 `why:"hands"`,两种都不写入表格。
 
 测试版每打完一局,把这一局写成一份 **`80fen-record-2`**。
@@ -108,4 +109,5 @@ node test/replay-record.js records.jsonl --game=3                    # 逐手还
 | `undos` / `autoTricks` | 本局悔牌次数 / 托管替人出的墩数 |
 | `flags` | **v0.7.48 起,玩家标了才有。** 玩家在「对局记录 · 按墩」里标的「这手有问题」:`[{t, seat, note?}]`,`t` 是第几墩(从 0 数,对应 `tricks[t]`),`seat` 是哪一家出的那手,`note` 是玩家写的理由(可空,≤ 200 字)。打完再标会把整份牌谱重传,收集表覆盖那一行(见「现状」) |
 | `coachFlags` | **v0.7.52 起,玩家标了才有。** 玩家在「六六教练」页里标的「六六这条说得不对」:`[{t, kind, text, note?}]`,`t` 是那条消息说的是第几墩(从 0 数;局后复盘为 `null`),`kind` 是消息类别(`advice` 建议、`quiz` 考题、`answer` 答案、`review` 复盘,空 = 失误提醒),`text` 是消息原文(去掉排版),`note` 是玩家写的理由。打完再标会重传,牌谱带上 `flags` 数组(可以是空的),收集表照出牌标记那样覆盖那一行 |
+| `buryFlag` | **v0.8.6 起,玩家标了才有。** 玩家在「对局记录 · 按墩」最上面的「扣底」那行标的「这次扣底有问题」:`{note?}`(一局只扣一次底,所以只有一条)。扣底的是 `declSeat`(`buryBy` 记谁替他决定),扣了什么在 `buried`;`note` 是玩家写的理由(可空,≤ 200 字)。打完再标会重传,牌谱带上 `flags` 数组(可以是空的),收集表覆盖那一行 |
 | `partial` / `stage` / `tricksDone` | **只有残局才有**。`stage` 是停在哪个阶段:`finalDecl` 亮主等待、`lowrebel` 造反、`kitty` 扣底、`play` 出牌;`tricksDone` 是已经收掉几墩。残局的 `tricks` 只有收掉的墩,`defPoints` 是到那时为止的墩上分,没有 `levelsAfter` / `defendersWin` / `kittyPts` / `mult`。开打前离开的没有 `initialHands` / `buried`,手牌用 `dealRound(seed, firstTaker)` 重发 |

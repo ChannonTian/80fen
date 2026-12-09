@@ -10,7 +10,7 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
-  workflow_dispatch:        # 卡住时可以手动重跑一次
+  workflow_dispatch:        # 卡住时可以手动重跑一次(Actions 页面 → Deploy to GitHub Pages → Run workflow)
 
 permissions:
   contents: read
@@ -23,10 +23,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  # 打包和发布拆成两个 job(2026-12-08):12-06(v0.8.3)和 12-07(v0.8.5)两次发布都失败在 deploy-pages 那一步 ——
+  # 包刚传完半秒就去取,GitHub 那边还查不到(「Found 0 artifact(s)」);同一个 job 里「重新运行」又会再传一个同名包,
+  # 变成「找到 2 个」照样失败,只能手动 workflow_dispatch 重发。拆开以后:
+  #   · deploy 要等新的 job 起来(十几秒)才去取包,包早就登记好了;
+  #   · 真失败了,在 Actions 页面点「Re-run failed jobs」只重跑 deploy,用的还是 build 传的那一个包,不会重复。
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,5 +36,13 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: .              # 仓库根目录即站点
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
       - id: deployment
         uses: actions/deploy-pages@v4

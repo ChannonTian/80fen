@@ -117,6 +117,9 @@ function check_(r) {
   }
   if (part ? n >= 100 : n !== 100) return 'tricks';
   if (r.coachFlags != null && (!Array.isArray(r.coachFlags) || r.coachFlags.length > 100)) return 'flags';
+  // 扣底标记(v0.8.6):{note?},一局一条
+  if (r.buryFlag != null && (typeof r.buryFlag !== 'object' || Array.isArray(r.buryFlag) ||
+      (r.buryFlag.note != null && (typeof r.buryFlag.note !== 'string' || r.buryFlag.note.length > 200)))) return 'flags';
   // 出牌标记:[{t 第几墩(从 0 数), seat, note?}]
   if (r.flags != null) {
     if (!Array.isArray(r.flags) || r.flags.length > 100) return 'flags';
@@ -166,12 +169,13 @@ function find_(sh, id) {
   const c = sh.getRange(2, 2, last - 1, 1).createTextFinder(id).matchEntireCell(true).findNext();
   return c ? c.getRow() : 0;
 }
-// 「标记」列:给人看的摘要,如「2 手:第 3 墩 东「应该毙」;第 7 墩 南 / 教练 1 条:第 4 墩「…」」
-// 出牌标记在 flags,教练消息标记(v0.7.52)在 coachFlags
+// 「标记」列:给人看的摘要,如「2 手:第 3 墩 东「应该毙」;第 7 墩 南 / 扣底「不该埋 K」 / 教练 1 条:第 4 墩「…」」
+// 出牌标记在 flags,教练消息标记(v0.7.52)在 coachFlags,扣底标记(v0.8.6)在 buryFlag
 function flags_(r) {
   const SEAT = ['南', '东', '北', '西'], parts = [];
   const fl = Array.isArray(r.flags) ? r.flags : [], cf = Array.isArray(r.coachFlags) ? r.coachFlags : [];
   if (fl.length) parts.push(fl.length + ' 手:' + fl.map(f => `第 ${f.t + 1} 墩 ${SEAT[f.seat] || ''}${f.note ? '「' + f.note + '」' : ''}`).join(';'));
+  if (r.buryFlag && typeof r.buryFlag === 'object') parts.push('扣底' + (r.buryFlag.note ? '「' + r.buryFlag.note + '」' : ''));
   if (cf.length) parts.push('教练 ' + cf.length + ' 条:' + cf.map(f => `${f.t == null ? '复盘' : '第 ' + (f.t + 1) + ' 墩'}${f.note ? '「' + f.note + '」' : ''}`).join(';'));
   return txt_(parts.join(' / '), 500);
 }
