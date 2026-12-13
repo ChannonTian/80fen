@@ -11,7 +11,8 @@
 > **12-13:测试版 v0.8.7(nn-rl3 = c0807 三件套)提交并推到 `claude/ai-bury`,产品方说「开」→ PR #104(没有 CI 检查),等产品方合。**
 > · 产品方同意装 playwright-core(会话草稿 `pw/`,1.66.0;Chrome 用 `~/Library/Caches/ms-playwright/chromium-1217`,`PLAYWRIGHT=… CHROMIUM=…`)。**三个浏览器测试全过:** nn-engine-e2e(nn-rl3 注册、bidNet / bury 走网络、降级 0、存档 'nn-rl2' → 默认、掐权重 → 内置引擎)、coach-net-e2e、play-ui-e2e 24 个尺寸。play-ui 第一遍在 1024x768 卡住 30 分钟(渲染进程空闲,测试脚本某步无超时),单独重跑剩下 11 个尺寸全过 —— 偶发,不是 nn-rl3 的问题;以后再碰到可以给那一步加超时。
 > · check-sync --full 全部一致;`git fetch`:main 仍是 v0.8.6(#103),没有分支占 v0.8.7,main 已在本分支里。
-> · 下一步:#104 合了之后,从 main 开新分支接着做;扣底等 🚩 例子或更多「nn 当庄 + 真人防守」的局(见 12-10 下午那条)。
+> · **12-13 清磁盘(产品方同意):** 删了 `ai3/out` 里 29.6 GB —— 早期模仿阶段数据 `feat3` / `feat80`(16 万局特征,`ai3/featurize.js` 能重新生成,几个小时)、`open-data` / `open-data-v2`(亮主扣底模仿数据,`ai3/open-check.js` 一路的生成脚本)和试跑目录(`rl4-smoke*`、`rl4p-smoke*`、`rl4-probe`、`rl-e`、`rl4-check`、`rl4p-check`、`rl3-smoke`、`feat-test`)。检查点(rl / rl3 / rl4p 全部)、续跑状态、牌谱、日志都留着;`ai3/out` 剩 2.4 GB,磁盘空余 21 → 50 GB。
+> · 下一步:#104 合了之后,从 main 开新分支接着做;产品方在收集数据(12-13「等一段时间」);扣底等 🚩 例子或更多「nn 当庄 + 真人防守」的局(见 12-10 下午那条)。
 
 > **12-10 下午:两件都回来了。**
 > · **① v0.8.7 = nn-rl3(c0807)工作区改好、未提交(nn-rl3 两个文件已暂存):** build-nn 打包 prior.js;重建 nn-rl2 f32 逐字节相同、决策 0 不一致(js 只多先验模块 + 开关行);块① 与 HEAD 逐字节相同;nn-engine-check 200(13252 决策)/ MIX 100(6724)/ nn-open-check 2000 全 0 不一致 0 降级;engine-versions 过;check-sync 剩的 ✗ 是扣底尺子的未跟踪文件(已提交即消)。**验收(真实开局对 v0.7.67,1600000 / 1700000 各 4 × 350):c0807 +13.46 ±0.41 分 / +0.228 ±0.007 级(c0773 同种子 +12.71 / +0.217);对 v0.7.10 / 19 / 26 / 30(种子 1900000,2 × 350)比 c0773 多 +1.3 / +1.7 / +2.5 / +2.5 分。** 权重 14.7 MB;出牌约 1.5 ms/手(nn-rl2 1.1),扣底 14.5 ms。人机尺 nn-rl2 牌谱从 git bcc4f22 取,保真 99.86%。**没跑:play-ui-e2e / nn-engine-e2e / coach-net-e2e —— 草稿目录里的 playwright-core 空了(Chrome 在 ~/Library/Caches/ms-playwright/chromium-1217),要装 npm 包得产品方同意。**
