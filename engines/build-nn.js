@@ -1,7 +1,8 @@
 /* 把 ai3 策略网络打成测试版能「按需加载」的引擎模块(设置 →「AI 引擎版本」里选)。
  *
  *   node engines/build-nn.js [netDir=ai3/out/net-rl1] [name=nn-rl1]            单网络(只出牌)
- *   node engines/build-nn.js ai3/out/rl3/ckpt/c0773 nn-rl2                       三件套:netDir 下有 play / bid / bury 三个子目录(meta.json 在 netDir 顶层)
+ *   node engines/build-nn.js ai3/out/rl4p/ckpt/c0807 nn-rl3                      三件套:netDir 下有 play / bid / bury 三个子目录(meta.json 在 netDir 顶层)
+ *                                                                                 出牌网络 manifest 带 prior:1 时(eP 权重在 weights.f32 里)也能用:ai3/prior.js 一起打包,浏览器里算先验与 Node 同一份代码
  *
  * 生成两个文件(都由本脚本产出,不要手改):
  *   engines/<name>.js    IIFE:内核 / 特征 / 网络 / 策略 / view-state 五个 CommonJS 模块经一个极小的 require 垫片打进来,
@@ -123,7 +124,7 @@ function build(netDir,name){
   }else{
     ({man,w}=readNet(dir));
   }
-  const mods=['kernel','feat','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy']:[]).map(m=>{
+  const mods=['kernel','feat','prior','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy']:[]).map(m=>{
     const src=fs.readFileSync(path.join(AI3,m+'.js'),'utf8');
     return `__defs[${JSON.stringify(m)}]=function(module,exports,require){\n${src}\n};`;
   }).join('\n');

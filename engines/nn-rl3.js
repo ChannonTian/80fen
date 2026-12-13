@@ -1,5 +1,5 @@
-/* 80分 策略网络引擎 nn-rl2(权重 ai3/out/rl3/ckpt/c0773,迭代 773,自对弈 3158030 局)(出牌 + 亮主 + 扣底三个网络,13.9 MB)。
- * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl2.f32,首次加载约 14 MB。 */
+/* 80分 策略网络引擎 nn-rl3(权重 ai3/out/rl4p/ckpt/c0807,迭代 807,自对弈 3300150 局)(出牌 + 亮主 + 扣底三个网络,14.7 MB)。
+ * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl3.f32,首次加载约 15 MB。 */
 (function(){
 'use strict';
 // ---- 极小的 CommonJS 垫片:ai3 下的模块原样打进来;fs / path 只有 Net.load 用,浏览器里不走它 ----
@@ -1068,6 +1068,44 @@ module.exports={SD,OD,CD,SSCALE,CSCALE,slotTab,stateFeat,omniFeat,decisionCtx,ca
   O:{HAND:O_HAND,PLAYED:O_PLAYED,TRICK:O_TRICK,UNSEEN:O_UNSEEN,KITTY:O_KITTY,VOID:O_VOID,PTS:O_PTS,SC:O_SC}};
 
 };
+__defs["prior"]=function(module,exports,require){
+/* ai3/prior.js —— 打牌网络的「公开信息先验」输入(2b-prior):只从演员特征行 S(feat.js stateFeat)算,和 ai3/rl/belief4.py prior_probs 同一套做法。
+ *   每种牌(规范牌槽)「没见过的张数」U 分到 4 个位置:下家 / 对家 / 上家 / 底;位置容量 = 该家剩余手牌(25 − 已出完的墩里出的 − 本墩已出的)、底 8 张
+ *   (自己是庄家时底已知 → 底不是位置、容量 0);某家已暴露断门(S 的 void 段,有效花色,主 = 4)→ 该家不可能有这门的牌。
+ *   在「可能」格子上做 Sinkhorn(先列:位置容量,再行:U,共 ITERS 轮)得到期望张数 E[位置][牌槽](0..2)。
+ *   输出量化成 Uint8:q = round(E × 125)(0..250),网络输入 = q × PSCALE(1/125)。顺序同全知 O:位置 × 54。
+ *   fill(S, off):读 S[0..656),写 S[off..off+216)(网络带 prior 时 S 缓冲区是 656 + 216 长)。 */
+'use strict';
+const PD=216, PQ=125, PSCALE=1/PQ, ITERS=60;
+const O_PLAYED=54, O_TRICK=270, O_UNSEEN=432, O_VOID=540, O_SC=614;
+const E=new Float64Array(PD), U=new Float64Array(54), CAP=new Float64Array(4), EL=new Uint8Array(PD);
+const EFF_T=new Uint8Array(54), EFF_N=new Uint8Array(54);       // 有主 / 无主时每个规范牌槽的有效花色
+for(let t=0;t<54;t++){ EFF_N[t]=t<48?(t/12)|0:4; EFF_T[t]=t<12?4:EFF_N[t]; }
+/* 期望张数(Float64,未量化)写进 E,返回 E。info(可选对象)回填 U / cap / elig 供自检。 */
+function expect(S,info){
+  const isDecl=S[O_SC+1]===250, eff=S[O_SC]===250?EFF_N:EFF_T;
+  for(let t=0;t<54;t++) U[t]=S[O_UNSEEN+t];
+  for(let r=1;r<4;r++){ let n=0; const p=O_PLAYED+r*54, q=O_TRICK+(r-1)*54; for(let t=0;t<54;t++) n+=S[p+t]+S[q+t]; CAP[r-1]=25-n; }
+  CAP[3]=isDecl?0:8;
+  for(let r=0;r<3;r++){ const vb=O_VOID+(r+1)*5, ok=CAP[r]>0;
+    for(let t=0;t<54;t++) EL[r*54+t]=(ok&&!S[vb+eff[t]])?1:0; }
+  for(let t=0;t<54;t++) EL[162+t]=isDecl?0:1;
+  for(let l=0;l<4;l++){ const c=Math.max(CAP[l],0); for(let t=0;t<54;t++) E[l*54+t]=EL[l*54+t]?U[t]*c:0; }
+  for(let it=0;it<ITERS;it++){
+    for(let l=0;l<4;l++){ let s=0; for(let t=0;t<54;t++) s+=E[l*54+t]; const f=s>0?CAP[l]/Math.max(s,1e-12):0; for(let t=0;t<54;t++) E[l*54+t]*=f; }
+    for(let t=0;t<54;t++){ const s=E[t]+E[54+t]+E[108+t]+E[162+t]; const f=s>0?U[t]/Math.max(s,1e-12):0; E[t]*=f; E[54+t]*=f; E[108+t]*=f; E[162+t]*=f; }
+  }
+  if(info){ info.U=Array.from(U); info.cap=Array.from(CAP); info.elig=Uint8Array.from(EL); info.isDecl=isDecl; }
+  return E;
+}
+function fill(S,off){
+  expect(S);
+  for(let i=0;i<PD;i++){ let q=Math.round(E[i]*PQ); S[off+i]=q>250?250:q<0?0:q; }
+  return S;
+}
+module.exports={PD,PQ,PSCALE,ITERS,expect,fill};
+
+};
 __defs["net"]=function(module,exports,require){
 /* ai3/net.js —— 策略网络的无依赖前向(Float32)。权重目录:manifest.json + weights.f32(train.py 导出)。
  *   const net=Net.load('ai3/out/net-v1');
@@ -1093,6 +1131,11 @@ class Net{
     this.a1=new Float32Array(h1); this.ctx=new Float32Array(h1); this.a=new Float32Array(h2);
     this.h=new Float32Array(h2); this.h3=new Float32Array(h2);
     this.ss=F.SSCALE; this.cs=F.CSCALE;
+    /* 2b-prior(manifest 带 prior:1 + 张量 eP.weight (h1,PD) 时才有):ctx1 = ReLU(e1·x + eP·P + b),P = S[SD..SD+PD) × pscale(ai3/prior.js 量化的期望张数)。
+     * 没有这个键 → this.prior=false,下面 scores 里的分支不执行,输出与原来逐位相同。 */
+    this.prior=false;
+    if(man.prior){ const W=T['eP.weight']; if(!W) throw new Error('manifest prior:1 但没有 eP.weight');
+      this.PD=man.PD; this.ps=man.pscale; this.ePT=tr(W,h1,this.PD); this.prior=true; }
   }
   static load(dir){
     const man=JSON.parse(fs.readFileSync(path.join(dir,'manifest.json'),'utf8'));
@@ -1105,6 +1148,7 @@ class Net{
     const {SD,CD,h1,h2,e1T,e1b,e2T,e2b,waT,wab,wbT,c2T,c2b,ow,ob,a1,ctx,a,h,h3,ss,cs}=this;
     a1.set(e1b);
     for(let i=0;i<SD;i++){ const v=S[i]; if(v===0) continue; const x=v*ss[i], o=i*h1; for(let k=0;k<h1;k++) a1[k]+=x*e1T[o+k]; }
+    if(this.prior){ const PD=this.PD, ePT=this.ePT, ps=this.ps; for(let i=0;i<PD;i++){ const v=S[SD+i]; if(v===0) continue; const x=v*ps, o=i*h1; for(let k=0;k<h1;k++) a1[k]+=x*ePT[o+k]; } }
     ctx.set(e2b);
     for(let i=0;i<h1;i++){ const x=a1[i]; if(x<=0) continue; const o=i*h1; for(let k=0;k<h1;k++) ctx[k]+=x*e2T[o+k]; }
     a.set(wab);
@@ -1128,12 +1172,12 @@ __defs["policy"]=function(module,exports,require){
  *   const P=new NetPolicy(net,rng);  const i=P.choose(st);   // st:内核状态,轮到 st.cur
  *   选中的候选在 P.buf / K.pos[i](len,牌种…),交给 K.playLead / K.playFollow。 */
 'use strict';
-const K=require('./kernel.js'), F=require('./feat.js');
+const K=require('./kernel.js'), F=require('./feat.js'), Prior=require('./prior.js');
 const NCMAX=1024;
 class NetPolicy{
   constructor(net,rng){
     this.net=net; this.rng=rng||K.makeRng(1);
-    this.buf=new Uint8Array(1<<16); this.S=new Uint8Array(F.SD); this.C=new Uint8Array(NCMAX*F.CD); this.sc=new Float32Array(NCMAX);
+    this.buf=new Uint8Array(1<<16); this.S=new Uint8Array(F.SD+(net.prior?Prior.PD:0)); this.C=new Uint8Array(NCMAX*F.CD); this.sc=new Float32Array(NCMAX);   // 带 prior 的网络:S 后面接 216 个先验输入(ai3/prior.js)
     this.stat={lead:0,follow:0,over:0,trunc:0};
   }
   /* 返回候选下标(K.pos[i] 是它在 this.buf 里的起点);返回前已把候选集定好 */
@@ -1152,6 +1196,7 @@ class NetPolicy{
     if(n<=1) return 0;
     const seat=st.cur;
     F.stateFeat(st,seat,this.S,0);
+    if(this.net.prior) Prior.fill(this.S,F.SD);
     const ctx=F.decisionCtx(st,seat), K_=K.pos, C=this.C;
     for(let i=0;i<n;i++) F.candFeat(ctx,this.buf,K_[i],C,i*F.CD);
     this.net.scores(this.S,C,n,this.sc);
@@ -1605,10 +1650,10 @@ var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('vi
 var CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');
 
 // ---- 适配层 ----
-var NAME="nn-rl2";
-var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1}],"tau":1};
-var META={"iter":773,"games":3158030,"final":true};
-var TRI={"play":{"off":0,"len":10176516},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":10176516,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":12351500,"len":2220036},"total":14571536};
+var NAME="nn-rl3";
+var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1},{"name":"eP.weight","shape":[1024,216],"offset":2544129,"n":221184}],"tau":1,"prior":1,"PD":216,"pscale":0.008};
+var META={"iter":807,"games":3300150};
+var TRI={"play":{"off":0,"len":11061252},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":11061252,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":13236236,"len":2220036},"total":15456272};
 var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
 var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}};

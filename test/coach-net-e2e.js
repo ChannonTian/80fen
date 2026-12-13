@@ -4,7 +4,7 @@
  *   node test/coach-net-e2e.js [--rounds=1] [--debug]
  *
  * 用例 1(网络那条路,桌面 1280x800,教练默认设置但不出题、严格模式开):打 N 整局。人这一座每到自己出牌:
- *   · 在页面里现算网络会出哪手(window.__ENGINES['nn-rl2'].coachEval(view, plays),view 与 viewFor 同形);
+ *   · 在页面里现算网络会出哪手(window.__ENGINES['nn-rl3'].coachEval(view, plays),view 与 viewFor 同形);
  *   · 点「问六六」(window.__askCoach):提示的牌(G.hintCards)必须 = 网络那手;建议单的首选标签按网络把握
  *     (p ≥ 0.8「最佳」,否则「我会出」;没得选的除外),教练消息里不许出现负的「约亏」;
  *   · 轮流出:偶数手出网络那手,奇数手故意出一手网络概率最低的合法牌(单张墩 / 领出挑单张;多张墩在提示和 genFollow 几手里挑);
@@ -16,7 +16,7 @@
  *     严格模式的确认框只在 'warn' 且 gap > 门槛 × 1.6 时弹(弹了就点「确定」照出);
  *   · 局末:coachNotes 条数 = 'warn' + 'doubt' 的次数('net' 不进复盘),复盘里列的失误不多于 'warn' 次数;
  *   · 没有 pageerror / console 报错;报教练每次评估的耗时(window.__coachMs)。
- * 用例 2(原来那条路):掐掉 nn-rl2.f32 → 网络没就绪,eng(HUMAN) = 内置引擎。打一局里人这一座的前 10 手:
+ * 用例 2(原来那条路):掐掉 nn-rl3.f32 → 网络没就绪,eng(HUMAN) = 内置引擎。打一局里人这一座的前 10 手:
  *   提示 = 块① 引擎首选(页面里现算 aiChooseLead / aiChooseFollow);建议单不出现「我会出」;window.__coachLast 一直没有;
  *   故意出的低分牌照旧可以报 ⚠️;没有 pageerror。
  * 牌谱绝不能传到收集表,所以到 script.google.com 的请求一律掐掉(同 play-ui-e2e.js)。
@@ -31,7 +31,7 @@ for(const p of [process.env.PLAYWRIGHT,'playwright','playwright-core','/opt/node
 if(!pw){ console.error('找不到 Playwright(设 PLAYWRIGHT=… 指向它)'); process.exit(2); }
 const CHROMIUM=process.env.CHROMIUM||(fs.existsSync('/opt/pw-browsers/chromium')?'/opt/pw-browsers/chromium':undefined);
 const ROOT=path.resolve(__dirname,'..');
-const PAGE='80fen-test.html', ENG='nn-rl2', LSP='80fen-t-';
+const PAGE='80fen-test.html', ENG='nn-rl3', LSP='80fen-t-';
 const ROUNDS=+args.rounds||1;
 
 function serve(){
@@ -51,7 +51,7 @@ async function open(browser,base,blockWeights){
   const p=await ctx.newPage(), errors=[], consoleErrs=[], dialogs=[];
   p.on('pageerror',e=>errors.push(e.message));
   p.on('console',m=>{ if(args.debug) console.log('      page:',m.text());
-    if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl2\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
+    if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl3\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
   p.on('response',r=>{ if(r.status()>=400) errors.push('请求失败 '+r.status()+' '+r.url().replace(base,'')); });
   p.on('dialog',d=>{ dialogs.push(d.message()); d.accept(); });   // 确认框开着时页面里跑不了 evaluate,先点掉,判定事后对
   await p.addInitScript(([lsp])=>{

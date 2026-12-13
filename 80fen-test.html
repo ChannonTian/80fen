@@ -831,7 +831,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.6(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.7(测试版)</div>
 
 
 <script>
@@ -8298,14 +8298,16 @@ const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?locatio
  * (v0.8.0 的 nn-rl1 只管出牌,亮主 / 扣底按内置引擎)。亮主网络只出「裸判断」declPre(ctx) → {re,d},骰子仍由本页 aiDeclThink 掷
  * (语义与 ai3/opening.js applyDice 逐字一致);扣底网络 = aiDiscard。低分造反 / 规则判定 / 教练仍是内置引擎(= v0.7.67 的手写引擎;v0.8.4 起教练推荐网络那手,见 COACH_NET 段),
  * 网络没加载完或加载失败时(或任何一次异常)也按它出。没有 declPre 的引擎(内置、历史版本模块)走原来的路径,一个字没变。
+ * v0.8.7 起默认 = nn-rl3(rl4p 续跑的 c0807):三个网络结构不变,出牌网络多吃一组「公开信息先验」输入(ai3/prior.js,已打进模块),
+ * 亮主 / 扣底 / 出牌接口与 nn-rl2 完全相同;存档里手选 / 记着 'nn-rl2'(已撤)的,和 'nn-rl1' 一样不在 ENGINE_VERSIONS 里,回落到 '' = 默认。
  * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
-const DEFAULT_ENGINE='nn-rl2';
+const DEFAULT_ENGINE='nn-rl3';
 const ENGINE_VERSIONS=ENGINE_PICKER?['v0.7.67','v0.7.0','v0.5.7']:[];   // 可选的历史版本;'' = 默认引擎;正式版为空 → 各座位都是默认
 const ENGINE_LABEL={'v0.7.67':'v0.7.67(上一版手写引擎)','v0.7.0':'v0.7.0(0.7 第一版)','v0.5.7':'v0.5.7(0.5 最后一版)'};   // 选项文字;没登记的就用版本号
 // 老存档没有这一格、或存的版本已从 ENGINE_VERSIONS 里撤掉 → 回落到默认
 S.engineVer=[0,1,2,3].map(i=>{ const v=(S.engineVer||[])[i]; return ENGINE_VERSIONS.includes(v)?v:''; });
 const CUR_ENGINE={aiChooseLead,aiChooseFollow,aiDeclDecide,scoreDeclOption,aiDiscard,canReinforce2,declOptions,jokerPairOf,canOverride};
-window.__CUR_ENGINE=CUR_ENGINE;   // 策略网络引擎(engines/nn-rl2.js)的后备 / 它没接管的入口都转给它;后四个是亮主网络算合法选项要的
+window.__CUR_ENGINE=CUR_ENGINE;   // 策略网络引擎(engines/nn-rl3.js)的后备 / 它没接管的入口都转给它;后四个是亮主网络算合法选项要的
 const engLoading={};
 function engReady(v){ return !!(v&&window.__ENGINES&&window.__ENGINES[v]); }
 function loadEngine(v){
@@ -8425,7 +8427,7 @@ function openSettings(){
     [1,2,3,0].map(s=>`<div class="setRow"><label>${SEAT_NAME[s]}${s===HUMAN?'(托管时)':''}</label>
        <select id="stEng${s}"><option value="">默认:策略网络</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
-    `默认 = 策略网络 nn-rl2:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络),不给出牌理由;第一次打开要下载约 14 MB,下完之前按内置引擎出。`+
+    `默认 = 策略网络 nn-rl3:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络,出牌网络还会读一组由公开信息推出的牌分布),不给出牌理由;第一次打开要下载约 15 MB,下完之前按内置引擎出。`+
     `低分造反和规则判定仍按内置引擎(v0.7.67 的手写引擎);教练推荐网络会出的那手(你这一家选了历史版本、或网络还没下完时按内置引擎),理由和「约亏几分」仍按内置引擎算。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
     `v0.5.7 = 0.5 系列最后一版(0.6.x 当年没有单独存下来)。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+

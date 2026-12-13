@@ -31,7 +31,8 @@
  *   那个座位的 AI 就是什么 —— 用的是浏览器当时加载的那份代码本身(不是另写一份):
  *     latest        = 那个记录版本的块①(同以前);
  *     v0.7.67 / v0.7.0 / v0.5.7 = engines/<版本>.js(浏览器就是加载它;RULES 随本局规则一起改);
- *     nn-rl2        = engines/nn-rl2.js + nn-rl2.f32;
+ *     nn-rl3        = engines/nn-rl3.js + nn-rl3.f32(v0.8.7 起的默认,当前模块);
+ *     nn-rl2        = v0.8.1~v0.8.6 的 engines/nn-rl2.js + .f32(已不在工作树,从 git bcc4f22 抽到 ai3/out/nn-engines/);
  *     nn-rl1        = v0.8.0 的 engines/nn-rl1.js + .f32(已不在工作树,从 git a052235 抽到 ai3/out/nn-engines/;与 v0.7.68 的那份逐字节相同)。
  *   网络模块的「后备」(它交还的那几手、亮主 / 扣底以外的入口)指向当局记录版本的块① —— 和浏览器里 window.__CUR_ENGINE 一样。
  *   这些座位在 SWAP-SAME / PHASE-* / SWAP-NEW 的另三家里照样用(座位 0 用 engines[0]);SWAP-NEW 里人的座位仍按 PNET / 当前引擎。
@@ -82,7 +83,8 @@ const ENG={};   // hash → engine
 function engineByHash(h){ return ENG[h]||(ENG[h]=loadSrc(fs.readFileSync(path.join(CACHE,h+'.js'),'utf8'))); }
 /* ---------------- --nnrec:历史引擎模块 / 策略网络模块(浏览器加载的那份代码)---------------- */
 const NNDIR=path.join(ROOT,'ai3','out','nn-engines');
-const REPRO=new Set(['latest','v0.7.67','v0.7.0','v0.5.7','nn-rl1','nn-rl2']);
+const REPRO=new Set(['latest','v0.7.67','v0.7.0','v0.5.7','nn-rl1','nn-rl2','nn-rl3']);
+const NN_GIT={'nn-rl1':'a052235','nn-rl2':'bcc4f22'};   // 已从工作树撤掉的网络模块:最后存在的提交
 const NNW={};          // 网络模块共用的 window(__CUR_ENGINE 每局指向记录版本的块①)
 const SEATMOD={};      // 版本 / 网络名 → 引擎对象
 function vmCtx(extra){ const ctx={console,Math,Object,Array,Set,Map,JSON,String,Number,URL,performance,...extra}; ctx.globalThis=ctx; return vm.createContext(ctx); }
@@ -95,10 +97,10 @@ function loadHistModule(v){
 }
 async function loadNNModule(name){
   let dir=path.join(ROOT,'engines');
-  if(!fs.existsSync(path.join(dir,name+'.js'))){   // nn-rl1 已从工作树撤掉:从 v0.8.0 的提交抽出来放 ai3/out/nn-engines/
+  if(NN_GIT[name]){   // 已从工作树撤掉(nn-rl1 / nn-rl2):从它最后存在的提交抽出来放 ai3/out/nn-engines/
     dir=NNDIR; fs.mkdirSync(dir,{recursive:true});
     for(const e of ['.js','.f32']) if(!fs.existsSync(path.join(dir,name+e)))
-      fs.writeFileSync(path.join(dir,name+e),execFileSync('git',['show','a052235:engines/'+name+e],{cwd:ROOT,maxBuffer:64<<20}));
+      fs.writeFileSync(path.join(dir,name+e),execFileSync('git',['show',NN_GIT[name]+':engines/'+name+e],{cwd:ROOT,maxBuffer:64<<20}));
   }
   const file=path.join(dir,name+'.js'), src=fs.readFileSync(file,'utf8');
   const fetchShim=u=>{ const b=fs.readFileSync(new URL(u)); return Promise.resolve({ok:true,status:200,arrayBuffer:()=>Promise.resolve(b.buffer.slice(b.byteOffset,b.byteOffset+b.length))}); };
@@ -107,7 +109,7 @@ async function loadNNModule(name){
 }
 async function initEngines(){
   for(const v of ['v0.7.67','v0.7.0','v0.5.7']) loadHistModule(v);
-  for(const n of ['nn-rl1','nn-rl2']) await loadNNModule(n);
+  for(const n of ['nn-rl1','nn-rl2','nn-rl3']) await loadNNModule(n);
 }
 /* 这一局四个座位的引擎(V = 记录版本的块①)。不带 --nnrec 时四个座位都是 V,和以前一样 */
 function seatEngines(r,V){
