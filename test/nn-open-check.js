@@ -1,8 +1,8 @@
-/* 浏览器端 nn-rl2 的「亮主 + 扣底」对账:不开浏览器,在 vm 里按页面的方式加载 engines/nn-rl2.js,
+/* 浏览器端 nn-rl3 的「亮主 + 扣底」对账:不开浏览器,在 vm 里按页面的方式加载 engines/nn-rl3.js,
  * 与 Node 参照实现(ai3/open-net.js netDeciders —— 验收 ai-h2h OPEN=real PNET/PBID/PBURY 量过的那份)逐局比。
  *
- *   node test/nn-open-check.js [局数=2000] [种子偏移=0] [引擎名=nn-rl2] [页面=80fen-test.html]
- *   环境变量 CKPT=<三件套目录>(默认 ai3/out/rl3/ckpt/c0773)
+ *   node test/nn-open-check.js [局数=2000] [种子偏移=0] [引擎名=nn-rl3] [页面=80fen-test.html]
+ *   环境变量 CKPT=<三件套目录>(默认 ai3/out/rl4p/ckpt/c0807)
  *
  * 每个种子用 OP.run(E,seed,M,{deciders,fullRebel:'off',log:true}) 跑两次(开局流程 = ai3/opening.js,与界面语义逐项对过):
  *   A 参照:网络座位用 netDeciders(sample:false)(亮主 = BidPolicy 裸判断 + OP.applyDice 掷骰;扣底 = BuryPolicy)
@@ -14,8 +14,8 @@
 'use strict';
 const fs=require('fs'), vm=require('vm'), path=require('path');
 const ROOT=path.join(__dirname,'..');
-const N=+process.argv[2]||2000, S0=+process.argv[3]||0, NAME=process.argv[4]||'nn-rl2', PAGE=process.argv[5]||'80fen-test.html';
-const CKPT=path.resolve(ROOT,process.env.CKPT||'ai3/out/rl3/ckpt/c0773');
+const N=+process.argv[2]||2000, S0=+process.argv[3]||0, NAME=process.argv[4]||'nn-rl3', PAGE=process.argv[5]||'80fen-test.html';
+const CKPT=path.resolve(ROOT,process.env.CKPT||'ai3/out/rl4p/ckpt/c0807');
 
 function loadPage(f){
   const b=[...fs.readFileSync(path.join(ROOT,f),'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m=>m[1]);

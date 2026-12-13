@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-/* 测试版「策略网络 nn-rl2」引擎(出牌 + 亮主 + 扣底三个网络)的浏览器端到端:真页面里托管打整局(v0.8.1 起它是默认引擎)。
+/* 测试版「策略网络 nn-rl3」引擎(出牌 + 亮主 + 扣底三个网络)的浏览器端到端:真页面里托管打整局(v0.8.1 起它是默认引擎)。
  *
  *   node test/nn-engine-e2e.js [--rounds=2] [--only=desktop|phone]
  *
- * 用例 1(桌面 1280x800 + 手机 390x844):桌面用默认设置(四座 '' = 默认引擎),手机用 v0.7.68 的老存档(四座手选 'nn-rl1',
- *   已不在可选表里 → 回落到默认 nn-rl2)。托管打 N 局,断言:引擎注册上了、nn 决策数 > 0、降级交还现引擎 = 0、
- *   牌谱的 engines 记成 nn-rl2、亮主网络真前向 bidNet > 0、扣底网络 bury > 0(托管四家都是 AI,总有网络扣底)、
+ * 用例 1(桌面 1280x800 + 手机 390x844):桌面用默认设置(四座 '' = 默认引擎),手机用 v0.8.1~v0.8.6 的老存档(四座手选 'nn-rl2',
+ *   已不在可选表里 → 回落到默认 nn-rl3)。托管打 N 局,断言:引擎注册上了、nn 决策数 > 0、降级交还现引擎 = 0、
+ *   牌谱的 engines 记成 nn-rl3、亮主网络真前向 bidNet > 0、扣底网络 bury > 0(托管四家都是 AI,总有网络扣底)、
  *   亮主 / 扣底 / 出牌的降级都是 0、没有 pageerror / console 报错、每局都走到结算。
- * 用例 2:把 nn-rl2.f32 的请求掐掉 → 应当弹「加载失败」提示、各座位的亮主 / 扣底 / 出牌都按内置引擎照常打完一局、没有 pageerror。
+ * 用例 2:把 nn-rl3.f32 的请求掐掉 → 应当弹「加载失败」提示、各座位的亮主 / 扣底 / 出牌都按内置引擎照常打完一局、没有 pageerror。
  * 用例 3:三家 AI 手选历史版本 v0.7.67(engines/v0.7.67.js)→ 模块加载上、牌谱 engines 记成 v0.7.67、打完一局没报错。
  * 为什么起本地 http 服务:权重靠 fetch 取,file:// 下不行。
  * 牌谱绝不能传到收集表(10-25~10-31 测试局混进过真人数据),所以到 script.google.com 的请求一律掐掉。
@@ -23,11 +23,11 @@ for(const p of [process.env.PLAYWRIGHT,'playwright','playwright-core','/opt/node
 if(!pw){ console.error('找不到 Playwright(设 PLAYWRIGHT=… 指向它)'); process.exit(2); }
 const CHROMIUM=process.env.CHROMIUM||(fs.existsSync('/opt/pw-browsers/chromium')?'/opt/pw-browsers/chromium':undefined);
 const ROOT=path.resolve(__dirname,'..');
-const PAGE='80fen-test.html', ENG='nn-rl2', LSKEY='80fen-t-set';   // LSKEY = 80fen-test.html 的设置存档(LSP+'set')
+const PAGE='80fen-test.html', ENG='nn-rl3', LSKEY='80fen-t-set';   // LSKEY = 80fen-test.html 的设置存档(LSP+'set')
 const ROUNDS=+args.rounds||2;
 const PHONE={isMobile:true,hasTouch:true,deviceScaleFactor:2};
-// 第 5 项:存档里的 engineVer(桌面 = 默认;手机 = v0.7.68 手选过 nn-rl1 的老存档(已撤,回落到默认))
-const VIEWS=[['desktop',1280,800,{},['','','','']],['phone',390,844,PHONE,['nn-rl1','nn-rl1','nn-rl1','nn-rl1']]].filter(v=>!args.only||v[0]===args.only);
+// 第 5 项:存档里的 engineVer(桌面 = 默认;手机 = v0.8.1~v0.8.6 时手选过 nn-rl2 的老存档(已撤,回落到默认))
+const VIEWS=[['desktop',1280,800,{},['','','','']],['phone',390,844,PHONE,['nn-rl2','nn-rl2','nn-rl2','nn-rl2']]].filter(v=>!args.only||v[0]===args.only);
 
 function serve(){
   return new Promise(res=>{
@@ -46,7 +46,7 @@ async function open(browser,base,w,h,opt,blockWeights,engVer){
   if(blockWeights) await ctx.route('**/engines/'+ENG+'.f32',q=>q.abort());
   const p=await ctx.newPage(), errors=[], consoleErrs=[];
   p.on('pageerror',e=>errors.push(e.message));
-  p.on('console',m=>{ if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl2\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
+  p.on('console',m=>{ if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl3\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
   p.on('response',r=>{ if(r.status()>=400) errors.push('请求失败 '+r.status()+' '+r.url().replace(base,'')); });
   p.on('dialog',d=>d.accept());
   await p.addInitScript(([key,ev])=>{
@@ -120,7 +120,7 @@ const ok=(c,msg)=>{ console.log((c?'  通过 ':'  失败 ')+msg); if(!c) fails.p
       const {ctx,p,errors,consoleErrs}=await open(browser,base,1280,800,{},true);
       await p.waitForFunction(()=>(window.__toasts||[]).some(t=>/加载失败/.test(t)),null,{timeout:30000}).catch(()=>{});
       const info=await p.evaluate(e=>({toasts:window.__toasts||[],reg:!!(window.__ENGINES&&window.__ENGINES[e]),
-        wait:!!(window.__ENGINE_WAIT&&window.__ENGINE_WAIT[e]),tag:!![...document.scripts].find(s=>/nn-rl2\.js/.test(s.src))}),ENG);
+        wait:!!(window.__ENGINE_WAIT&&window.__ENGINE_WAIT[e]),tag:!![...document.scripts].find(s=>/nn-rl3\.js/.test(s.src))}),ENG);
       ok(info.toasts.some(t=>/加载失败/.test(t)),'弹出加载失败提示:'+JSON.stringify(info.toasts.filter(t=>/加载/.test(t))));
       ok(!info.reg,'引擎没有注册');
       ok(!info.wait&&!info.tag,'等待项与 script 标签已清掉(之后能重试)');

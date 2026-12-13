@@ -10,10 +10,10 @@
  *   OLD = v0.8.1 的教练(界面 humanPlay 原来那段,这里照抄):引擎首选 vs 你这手,gap > 门槛且不是「垫给队友」那类(feedOK 而下家没断门)
  *         → ⚠️;命中两类已知短板(跨阶梯线你抢了 / 垫给队友的分夹着已断门的下家)→ 存疑(🤔,不计入)。
  *   NEW = COACH_NET 段**原样**从 80fen-test.html 抽出来(按段首 / 段尾两行标记)和块① 一起放进 vm:
- *         coachNetAdv(网络模块 = engines/nn-rl2.js 照 nn-engine-check 的方式加载) + coachNetVerdict → ⚠️ / 存疑 / 🤔 net(不计入)。
+ *         coachNetAdv(网络模块 = engines/nn-rl3.js 照 nn-engine-check 的方式加载) + coachNetVerdict → ⚠️ / 存疑 / 🤔 net(不计入)。
  * 每个报出来的点做一对续打(在真实牌局上 —— 开天眼的续打,不是教练能知道的东西):
- *   (教练推荐那手:OLD = 引擎首选,NEW = 网络那手) vs (你那手);之后四家都由 nn-rl2 的出牌网络
- *   (ai3 内核 + ai3/out/rl3/ckpt/c0773/play,argmax;和浏览器模块逐手一致,见 test/nn-engine-check.js)打到底。
+ *   (教练推荐那手:OLD = 引擎首选,NEW = 网络那手) vs (你那手);之后四家都由 nn-rl3 的出牌网络
+ *   (ai3 内核 + ai3/out/rl4p/ckpt/c0807/play,argmax;和浏览器模块逐手一致,见 test/nn-engine-check.js)打到底。
  *   --samples=K(K > 1,选做):每边改成 K 次按网络 softmax 采样(温度 1,= RL 采样)的续打取平均,两边第 k 次用同一个种子 ——
  *   argmax 续打每个点只有一个样本,这样能看噪声有多大。默认 1 = argmax。
  *   兜底同界面:领出过 checkThrow(真手牌)、跟牌过 isLegalFollow(不合法换 genFollow)。
@@ -30,7 +30,7 @@ const opt=(k,d)=>{ const a=argv.find(x=>x.startsWith('--'+k+'=')); return a?a.sl
 const FILE=path.resolve(ROOT,argv.find(a=>!a.startsWith('--'))||'ai3/out/records-1206.jsonl');
 const WORKERS=Math.max(1,+opt('workers',2)), LIMIT=+opt('limit',0)||Infinity, THR=+opt('thr',12), OUT=opt('out','');
 const SAMPLES=Math.max(1,+opt('samples',1)|0);
-const PAGE=path.join(ROOT,'80fen-test.html'), NNAME='nn-rl2', PLAYNET=path.join(ROOT,'ai3/out/rl3/ckpt/c0773/play');
+const PAGE=path.join(ROOT,'80fen-test.html'), NNAME='nn-rl3', PLAYNET=path.join(ROOT,'ai3/out/rl4p/ckpt/c0807/play');
 const {isTestGame}=require('./records-filter.js');
 
 /* ---------------- 装载:块① + COACH_NET 段(同一个 vm 上下文),网络模块(假浏览器) ---------------- */
