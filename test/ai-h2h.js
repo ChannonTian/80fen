@@ -42,14 +42,15 @@ const E=NEW;
 /* PNET=<权重目录>[:agree]:新版这一方的**打牌阶段**由 ai3 策略网络决定(亮主 / 埋底仍用引擎);旧版 = 引擎。
  * 做法:随对局维护一份 ai3 内核状态,轮到网络座位时 特征→候选→前向→取最高分→映射回手里的牌对象;甩牌仍过 checkThrow。
  * 带 :agree 时,网络座位的每个决策也算一遍引擎的选择,只统计一致率(领出 / 跟牌 × 前半 / 后半),不改打法。不设 PNET 则下面全部不执行。 */
-let NETP=null, KST=null, KERN=null, AGREE=null, EARLY=false, NSYNC=0, NNET=0;
+let NETP=null, KST=null, KERN=null, AGREE=null, EARLY=0, NSYNC=0, NNET=0;
 if(process.env.PNET){
   const [dir,flag]=process.env.PNET.split(':');
   KERN=require('../ai3/kernel.js'); KST=KERN.newState();
   NETP=new (require('../ai3/policy.js'))(require('../ai3/net.js').load(dir),KERN.makeRng(1));
   const fl=(flag||'').split(',');
   if(fl.includes('agree')) AGREE={};
-  if(fl.includes('early')) EARLY=true;      // :early 只在手牌 > 12 张时用网络,≤ 12 张交还引擎(带搜索)
+  if(fl.includes('early')) EARLY=12;        // :early 只在手牌 > 12 张时用网络,≤ 12 张交还引擎(带搜索)
+  const fe=fl.find(f=>/^early=\d+$/.test(f)); if(fe) EARLY=+fe.slice(6);   // :early=N 手牌 ≤ N 张交还引擎
 }
 const KBUF=new Uint8Array(64);
 function netCards(seat,hands){        // 网络在当前内核状态上选一手,映射成 seat 手里的牌对象
@@ -118,7 +119,7 @@ function playRound(seed, aiOf){
                   buriedKnown:seat===declSeat?buried:[],curDecl};
       if(declLog){ view.decl=curDecl; view.declLog=declLog; }     // 界面的 viewFor 另带这两个(OPEN=real 才给)
       let cards;
-      const useNet=NETP&&aiOf(seat)===NEW&&!(EARLY&&hands[seat].length<=12);
+      const useNet=NETP&&aiOf(seat)===NEW&&!(EARLY&&hands[seat].length<=EARLY);
       if(i===0){
         if(useNet){ cards=netCards(seat,hands); NNET++; } else cards=aiOf(seat).aiChooseLead(view).cards;
         if(useNet&&AGREE&&NETP.lastN>=2){ const k=(hands[seat].length>12?'前半':'后半')+'·领出'; const a=AGREE[k]||(AGREE[k]=[0,0]);
@@ -193,6 +194,8 @@ for(let s=S0+1;s<=S0+N;s++){
   // 只有两副都跑完才配得成对;半副废掉的种子进不了配对口径(但仍留在逐副口径里)
   if(d2.length===2) paired.push((d2[0]+d2[1])/2);
   if(d2lv.length===2) pairedLv.push((d2lv[0]+d2lv[1])/2);
+  /* DUMP=<文件>:每个种子一行 {s,d,lv}(新版视角,两副),给两次运行做逐种子配对(ai3/rl/h2h-diff.js)。不设则不写。 */
+  if(process.env.DUMP) require('fs').appendFileSync(process.env.DUMP,JSON.stringify({s,d:d2,lv:d2lv})+'\n');
 }
 const mean=diff/n, sd=Math.sqrt(sq/n-mean*mean), se=sd/Math.sqrt(n);
 const P=paired.length;
