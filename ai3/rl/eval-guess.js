@@ -8,6 +8,7 @@
  * 猜牌办法(--V,逗号分隔;写法见 ai3/eg-pimc.js 的 parse):base = 原样;np = 加「没对子」;kw = 加扣底几率比(ai3/kitty-odds.json);npkw = 两样都加;
  *   后缀 -P β / -B β = 按别家出牌 / 扣底的似然加权重抽(如 npkw-P1)。
  * 每种子一行(断点续跑):{s,nd,go:[分,级],v:{名:{g:[分,级],nc,acc,kpe,nk,ess}}};分 = 本队得分差,级 = 净升级差 / 2(同 eval-egsearch 口径)。
+ * --acconly=1:只量猜牌准头(不推演,g 全 0)。
  * 注意:各决策点的「改判收益」按一步偏离算、彼此重叠,噪声不比整局小;整局的定论用 eval-egsearch --V=…。 */
 'use strict';
 const fs=require('fs'), path=require('path');
@@ -15,7 +16,7 @@ const X=require('./lib3.js'), {L,K}=X;
 const arg=(k,d)=>{ const a=process.argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const NEWD=path.resolve(arg('new')), OLDD=path.resolve(arg('old')), S0=+arg('seed0','170000000'), N=+arg('n','100');
 const EGN=+arg('N','8'), KC=+arg('K','4'), OUT=arg('out',''), RB=arg('rb','mix'), NW=+arg('W','16'), Z=+arg('z','1');
-const VN=arg('V','base,np,kw,npkw').split(',');
+const VN=arg('V','base,np,kw,npkw').split(','), ACCONLY=arg('acconly','0')==='1';
 const KODDS=JSON.parse(fs.readFileSync(path.join(__dirname,'..','kitty-odds.json'),'utf8')).odds;
 const BS=require('../bury-search.js');
 const pinsOf=op=>BS.pinsFromLog({declLog:op.declLog,dealerKnown:op.dealerKnown,levels:op.M.levels,dealer:op.M.dealer,declSeat:-1});
@@ -35,7 +36,7 @@ function acc(st,W){                                       // 抽出的世界 W �
 }
 function pimc(st,seat,cands,pins,opt,rs,o){
   let a=0, k=0, sm=0; const tq=process.hrtime.bigint();
-  const {b}=PS.choose(st,seat,cands,pins,opt,rs,o,(W,mu)=>{ const q=acc(st,W); a+=q[0]*mu; k+=q[1]*mu; sm+=mu; });
+  const {b}=PS.choose(st,seat,cands,pins,opt,rs,o,(W,mu)=>{ const q=acc(st,W); a+=q[0]*mu; k+=q[1]*mu; sm+=mu; },ACCONLY);
   o.acc+=a/sm; if(WS.hasKit){ o.kpe+=k/sm; o.nk++; }
   o.ms+=Number(process.hrtime.bigint()-tq)/1e6;
   return b;
@@ -59,7 +60,7 @@ function playOne(op,nt,row){
       const cands=ord.slice(0,KC).map(j=>{ const p=K.pos[j], ln=pol.buf[p]; return pol.buf.slice(p,p+1+ln); });
       const rs=op.seed*7919+(dec++)*131+nt;
       const uo=[], uoP=[], uoL=[];
-      for(const c of cands){ uo.push(PS.rollout(st,c,seat,rs)); uoP.push(PS.lastPts); uoL.push(PS.lastLv); }
+      for(const c of cands){ if(ACCONLY){ uo.push(0); uoP.push(0); uoL.push(0); continue; } uo.push(PS.rollout(st,c,seat,rs)); uoP.push(PS.lastPts); uoL.push(PS.lastLv); }
       let bo=0;                                           // 偷看的最优(同 eval-egsearch 天花板:效用最高、严格好过首选)
       for(let j=1;j<uo.length;j++) if(uo[j]>uo[bo]+1e-9) bo=j;
       row.nd++; row.go[0]+=uoP[bo]-uoP[0]; row.go[1]+=(uoL[bo]-uoL[0])/2;

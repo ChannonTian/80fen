@@ -7,6 +7,7 @@
  * 可选(prep 的第 4 个参数 opt):
  *   opt.nopair —— 跟牌结构透露的「这门没对子了」:领出里有 need 对、某家这门跟满了却只跟了 cp < need 对 → 那一刻起这家这门没有对子(硬约束)。
  *   opt.kodds  —— 底牌是庄家挑的:牌类 → 进底几率比(ai3/kitty-odds.json 的 odds,牌类见 cat());先按几率比逐张挑满底,再把其余牌均匀分给三家。
+ *   opt.leak   —— 只给量尺子用(偷看):把这个比例的没见过的牌钉到真实位置(opt.leakSeed 定挑哪些),看猜得更准能值多少。
  * 没用的:出牌习惯。
  * 抽法:钉住的牌先放;其余牌随机排序后逐张放,落到每个允许位置的概率 ∝ 该位置剩余容量,放之前用 Hall 条件(5 个有效花色 × 4 个位置)
  *   确认剩下的还放得下 —— 不会走进死路;分布接近、但不严格等于约束下的均匀分布。 */
@@ -56,6 +57,17 @@ function create(){
     const tot=b.cap[0]+b.cap[1]+b.cap[2]+b.cap[3];
     if(tot!==b.free.length) throw new Error(`eg-worlds: 没见过的牌 ${b.free.length} ≠ 容量 ${tot}`);
     if(!feas(b.n0,b.cap)){ b=build(false); W.usedPins=false; if(!feas(b.n0,b.cap)) throw new Error('eg-worlds: 约束无解'); }
+    if(opt.leak>0){                                     // 量尺子用(偷看):随机把 leak 比例的没见过的牌钉到真实位置(st 须是真实状态)
+      const tr=[]; for(let j=0;j<4;j++){ const c=new Int32Array(54);
+        for(let t=0;t<54;t++) c[t]=j<3?st.hand[seats[j]*54+t]:(hasKit?st.kitty[t]:0);
+        for(const t of b.fixed[j]) c[t]--; tr.push(c); }
+      const cp=[]; for(const t of b.free){ let j=0; while(tr[j][t]<=0) j++; tr[j][t]--; cp.push([t,j]); }
+      const lr=K.makeRng(((opt.leakSeed||1)*40503+17)>>>0);
+      for(let i=cp.length-1;i>0;i--){ const k=(lr()*(i+1))|0; const x=cp[i]; cp[i]=cp[k]; cp[k]=x; }
+      const nl=Math.round(opt.leak*cp.length), free=[], n0=new Int32Array(5), fixed=b.fixed.map(a=>a.slice()), cap=b.cap.slice();
+      for(let i=0;i<cp.length;i++){ const [t,j]=cp[i]; if(i<nl){ fixed[j].push(t); cap[j]--; } else { free.push(t); n0[eff[t]]++; } }
+      b={cap,fixed,free,n0};
+    }
     W.cap=b.cap; W.fixed=b.fixed; W.free=b.free; W.n0=b.n0;
     return W;
   };

@@ -5,7 +5,7 @@
  * 选法:抽 W 个世界(别家手牌 + 不是庄家时的底),每个候选在每个世界上用推演网络 argmax 打完,算本队效用 L.utility;
  *   候选 c 对首选的配对差均值 > z × 标准误且 > 0 才改判,取均值最大的。
  *   带似然(-P / -B)时先抽 M 个世界,按「像不像」加权,系统重抽 W 个(重复的世界只推演一次,按次数加权;标准误按有效样本数)。
- * stat(可选):ess(有效样本数 / M 之和)。onWorld(W,次数)(可选):每个用到的世界回调一次(量猜牌准头用)。 */
+ * stat(可选):ess(有效样本数 / M 之和)。onWorld(W,次数)(可选):每个用到的世界回调一次(量猜牌准头用)。noRoll:只抽世界不推演(只量准头)。 */
 'use strict';
 function create(o){
   const {L,K}=o, NW=o.W||16, Z=o.z===undefined?1:o.z;
@@ -28,20 +28,21 @@ function create(o){
   };
   /* 猜牌办法 = 底子[-P β][-B β][-M m][-H h]:底子 base(均匀)/ np(+「没对子」)/ kw(+扣底几率比)/ npkw(两样);
    *   -P 按别家出牌在打牌网络下的似然加权(指数 β),-B 按底牌在扣底网络下的似然加权(有 kw 时除掉 kw 的偏置),
-   *   -M 先抽 m 个世界(默认 4W),-H 只算出牌时手里 ≤ h 张的那些出牌(默认全算) */
+   *   -M 先抽 m 个世界(默认 4W),-H 只算出牌时手里 ≤ h 张的那些出牌(默认全算);
+   *   -L f 只给量尺子用:偷看,把 f 比例的没见过的牌钉到真实位置 */
   P.parse=function(v){
     const a=v.split('-'), base={base:{},np:{nopair:true},kw:{kodds:o.kodds},npkw:{nopair:true,kodds:o.kodds}}[a[0]];
     if(!base) throw new Error('未知猜牌办法 '+v);
     const r=Object.assign({},base);
     if(r.kodds===undefined&&(a[0]==='kw'||a[0]==='npkw')) throw new Error('kw 要 kodds');
     for(const x of a.slice(1)){ const k=x[0], val=+x.slice(1);
-      if(k==='P') r.P=val; else if(k==='B') r.B=val; else if(k==='M') r.M=val; else if(k==='H') r.H=val; else throw new Error('未知后缀 '+x); }
+      if(k==='P') r.P=val; else if(k==='B') r.B=val; else if(k==='L') r.leak=val; else if(k==='M') r.M=val; else if(k==='H') r.H=val; else throw new Error('未知后缀 '+x); }
     if((r.P||r.B)&&!r.M) r.M=4*NW;
     if(r.H===undefined) r.H=99;
     return r;
   };
-  P.choose=function(st,seat,cands,pins,opt,rs,stat,onWorld){
-    WS.prep(st,seat,pins,opt);
+  P.choose=function(st,seat,cands,pins,opt,rs,stat,onWorld,noRoll){
+    WS.prep(st,seat,pins,opt.leak?Object.assign({},opt,{leakSeed:rs}):opt);
     const wr=K.makeRng((rs*2654435761)>>>0), M=opt.M||NW;
     while(WP.length<M) WP.push(K.newState());
     for(let m=0;m<M;m++) WS.sample(st,wr,WP[m]);
@@ -62,8 +63,10 @@ function create(o){
     for(let i=0;i<idx.length;i++){
       const W=WP[idx[i]]; sm+=mu[i]; sm2+=mu[i]*mu[i];
       if(onWorld) onWorld(W,mu[i]);
+      if(noRoll) continue;
       for(let c=0;c<cands.length;c++) u[c][i]=P.rollout(W,cands[c],seat,rs+idx[i]*17);
     }
+    if(noRoll) return {b:0,gain:0};
     const neff=sm*sm/sm2;
     let b=0, gain=0;
     for(let c=1;c<cands.length;c++){
