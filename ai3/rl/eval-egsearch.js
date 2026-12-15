@@ -10,18 +10,19 @@
  * 自检:--check=1 时不搜索那一遍与 X.playGame(同参数)逐局对结果。
  * --W=w(> 0):真搜索 —— 不偷看,别家手牌(+ 不是庄家时的底)按公开信息抽 w 个世界(ai3/eg-worlds.js,亮主亮出的牌钉住),
  *   所有候选同一批世界;候选 c 对首选的配对差均值 > z × 标准误(--z,默认 1)且 > 0 才改判,取均值最大的。行里多 ms(搜索总毫秒)。
- *   --wcheck=1:每次抽完核对世界(张数、断门、牌的总账与真实一致、钉住的牌)。 */
+ *   --wcheck=1:每次抽完核对世界(张数、断门、牌的总账与真实一致、钉住的牌)。
+ *   --V=猜牌办法(默认 base;见 ai3/eg-pimc.js 的 parse,如 npkw、npkw-P1)。选牌本身在 ai3/eg-pimc.js。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const X=require('./lib3.js'), {L,K}=X;
 const arg=(k,d)=>{ const a=process.argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const NEWD=path.resolve(arg('new')), OLDD=path.resolve(arg('old')), S0=+arg('seed0','160000000'), N=+arg('n','100');
 const EGN=+arg('N','8'), KC=+arg('K','4'), OUT=arg('out',''), CHECK=arg('check','0')==='1', RB=arg('rb','mix');
-const NW=+arg('W','0'), Z=+arg('z','1'), WCHECK=arg('wcheck','0')==='1';
-const WS=require('../eg-worlds.js').create(), BS=require('../bury-search.js'), WST=K.newState();
+const NW=+arg('W','0'), Z=+arg('z','1'), WCHECK=arg('wcheck','0')==='1', VSPEC=arg('V','base');
+const BS=require('../bury-search.js');
 const pinsOf=op=>BS.pinsFromLog({declLog:op.declLog,dealerKnown:op.dealerKnown,levels:op.M.levels,dealer:op.M.dealer,declSeat:-1});
 let wbad=0, wnopin=0;
-function checkWorld(st,me,W,pins){                       // 抽出的世界 vs 真实:别家张数、断门、牌的总账、钉住的牌
+function checkWorld(st,me,W,pins,WST){                       // 抽出的世界 vs 真实:别家张数、断门、牌的总账、钉住的牌
   const eff=st.tbl.eff, tr=new Int32Array(54), sm=new Int32Array(54);
   for(const s of W.seats){ let n=0; for(let t=0;t<54;t++){ const c=WST.hand[s*54+t]; n+=c; sm[t]+=c; tr[t]+=st.hand[s*54+t];
       if(c&&!(W.allow[eff[t]]>>W.seats.indexOf(s)&1)) return 'void'; }
@@ -30,24 +31,17 @@ function checkWorld(st,me,W,pins){                       // 抽出的世界 vs �
   for(let t=0;t<54;t++) if(sm[t]!==tr[t]) return 'ledger';
   for(let j=0;j<3;j++){ const s=W.seats[j], f=new Int32Array(54); for(const t of W.fixed[j]) f[t]++; for(let t=0;t<54;t++) if(WST.hand[s*54+t]<f[t]) return 'pin'; }
   if(st.hand.subarray(me*54,me*54+54).some((c,t)=>c!==WST.hand[me*54+t])) return 'mine';
+  if(W.np) for(const s of W.seats) for(let t=0;t<54;t++) if(WST.hand[s*54+t]===2&&W.np[s*5+eff[t]]) return 'nopair';
   return null;
 }
 const E=require('../../ai2/sim.js').loadEngine();
 const pn=X.loadTriple(NEWD,E,'new'), po=X.loadTriple(OLDD,E,'old');
 const dn=X.mkDecider(E,pn,false), dO=X.mkDecider(E,po,false);
 const rp=L.mkPolicy(path.resolve(arg('roll',path.join(NEWD,'play'))),'roll');      // 推演用的独立实例(自己的 buf / rng,不打乱正局)
+const KODDS=JSON.parse(fs.readFileSync(path.join(__dirname,'..','kitty-odds.json'),'utf8')).odds;
+const PS=require('../eg-pimc.js').create({L,K,roll:rp,buryNet:pn.bury.net,W:NW||16,z:Z,kodds:KODDS}), WS=PS.WS, VOPT=PS.parse(VSPEC);
 
-const RST=K.newState(), CB=new Uint8Array(64);
-function rollout(st,cand,seat,rseed){
-  K.copy(RST,st); rp.rng=K.makeRng(rseed);
-  if(RST.nPlays===0) K.playLead(RST,cand,0); else K.playFollow(RST,cand,0);
-  while(!K.done(RST)){
-    const n=L.evalPolicy(rp,RST), i=n>1?L.argmax(rp.sc,n):0, p=K.pos[i];
-    if(RST.nPlays===0) K.playLead(RST,rp.buf,p); else K.playFollow(RST,rp.buf,p);
-  }
-  const sc=K.score(RST);
-  return L.utility({total:sc.total,defendersWin:sc.defendersWin,ups:sc.ups},seat&1,RST.declarer&1);
-}
+const CB=new Uint8Array(64), rollout=PS.rollout;
 
 /* 一局打牌(复刻 L.playKernelGame 的 argmax 路径);search=true 时新方座位按上面的规则搜索 */
 const ST=K.newState();
@@ -73,19 +67,9 @@ function playOne(op,nt,search,stat){
         for(let j=1;j<u.length;j++) if(u[j]>u[b]+1e-9) b=j;
         gain=u[b]-u[0];
       } else {
-        WS.prep(st,seat,pins); if(!WS.usedPins) wnopin++;
-        const u=cands.map(()=>new Float64Array(NW)), wr=K.makeRng((rs*2654435761)>>>0);
-        for(let w=0;w<NW;w++){
-          WS.sample(st,wr,WST);
-          if(WCHECK){ const e=checkWorld(st,seat,WS,pins); if(e){ wbad++; if(wbad<5) console.error('world bad:',e,op.seed,nt,dec); } }
-          for(let c=0;c<cands.length;c++) u[c][w]=rollout(WST,cands[c],seat,rs+w*17);
-        }
-        for(let c=1;c<cands.length;c++){
-          let m=0; for(let w=0;w<NW;w++) m+=u[c][w]-u[0][w]; m/=NW;
-          let v=0; for(let w=0;w<NW;w++){ const d=u[c][w]-u[0][w]-m; v+=d*d; }
-          const se=NW>1?Math.sqrt(v/(NW-1)/NW):0;
-          if(m>1e-9&&m>Z*se&&m>gain){ b=c; gain=m; }
-        }
+        const r=PS.choose(st,seat,cands,pins,VOPT,rs,stat,WCHECK?(Wd=>{ const e=checkWorld(st,seat,WS,pins,Wd); if(e){ wbad++; if(wbad<5) console.error('world bad:',e,op.seed,nt,dec); } }):null);
+        if(!WS.usedPins) wnopin++;
+        b=r.b; gain=r.gain;
       }
       stat.ms+=Number(process.hrtime.bigint()-tq)/1e6;
       stat.nd++; if(b!==0){ stat.nc++; stat.g+=gain; }
@@ -105,7 +89,7 @@ if(OUT&&fs.existsSync(OUT)) for(const ln of fs.readFileSync(OUT,'utf8').split('\
 const t0=Date.now(); let nrun=0, nbad=0;
 for(let s=0;s<N;s++){
   const seed=S0+s; if(done.has(seed)) continue;
-  const row={s:seed,b:[],x:[],bl:[],xl:[],nd:0,nc:0,g:0,ms:0};
+  const row={s:seed,b:[],x:[],bl:[],xl:[],nd:0,nc:0,g:0,ms:0,ess:0};
   for(const nt of [0,1]){
     const op=X.openGame(E,seed,{learn:[nt===0,nt===1],learnDec:dn,oppDec:dO,rb:RB});
     const rb=playOne(op,nt,false,row);
@@ -114,8 +98,8 @@ for(let s=0;s<N;s++){
     const rx=playOne(op,nt,true,row);
     row.b.push(pts(rb,nt)); row.x.push(pts(rx,nt)); row.bl.push(netLv(rb,nt)); row.xl.push(netLv(rx,nt));
   }
-  row.g=+row.g.toFixed(4); row.ms=Math.round(row.ms);
+  row.g=+row.g.toFixed(4); row.ms=Math.round(row.ms); if(VOPT.M) row.ess=+row.ess.toFixed(3); else delete row.ess;
   if(OUT) fs.appendFileSync(OUT,JSON.stringify(row)+'\n'); else console.log(JSON.stringify(row));
   nrun++;
 }
-console.log(`done ${nrun} seeds (${done.size} skipped) in ${((Date.now()-t0)/1000).toFixed(0)}s`+(CHECK?`, check mismatches ${nbad}`:'')+(NW>0?`, worlds bad ${wbad}, pins dropped ${wnopin}`:''));
+console.log(`done ${nrun} seeds (${done.size} skipped) in ${((Date.now()-t0)/1000).toFixed(0)}s`+(CHECK?`, check mismatches ${nbad}`:'')+(NW>0?`, worlds bad ${wbad}, pins dropped ${wnopin}, nopair fallbacks ${WS.npFail}`:''));

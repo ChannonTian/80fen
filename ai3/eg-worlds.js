@@ -4,15 +4,19 @@
  *   W.sample(st,rng,WST)      // 把 st 拷进 WST,别家手牌(和底)换成抽出来的;返回 WST
  * 用到的公开信息:没见过的牌(K.viewInfo:2 − 自己手里 − 出过的 − 自己是庄家时的底)、已暴露的断门(有效花色,主 = 4)、
  *   各家剩余张数、亮主亮出的牌(没出掉的钉在亮牌者手里;亮牌者是庄家且已断这门 → 在底里)。
- * 没用的:跟牌结构透露的「没有对子」、出牌习惯、底牌是庄家挑的(底按均匀算)。
+ * 可选(prep 的第 4 个参数 opt):
+ *   opt.nopair —— 跟牌结构透露的「这门没对子了」:领出里有 need 对、某家这门跟满了却只跟了 cp < need 对 → 那一刻起这家这门没有对子(硬约束)。
+ *   opt.kodds  —— 底牌是庄家挑的:牌类 → 进底几率比(ai3/kitty-odds.json 的 odds,牌类见 cat());先按几率比逐张挑满底,再把其余牌均匀分给三家。
+ * 没用的:出牌习惯。
  * 抽法:钉住的牌先放;其余牌随机排序后逐张放,落到每个允许位置的概率 ∝ 该位置剩余容量,放之前用 Hall 条件(5 个有效花色 × 4 个位置)
  *   确认剩下的还放得下 —— 不会走进死路;分布接近、但不严格等于约束下的均匀分布。 */
 'use strict';
 const K=require('./kernel.js');
 
 function create(){
-  const U=new Uint8Array(54), V=new Uint8Array(20), PL=new Uint8Array(216);
-  const W={me:0,seats:[0,0,0],hasKit:false,cap:[0,0,0,0],allow:new Uint8Array(5),fixed:[[],[],[],[]],free:[],n0:new Int32Array(5),eff:null,usedPins:true};
+  const U=new Uint8Array(54), V=new Uint8Array(20), PL=new Uint8Array(216), NP=new Uint8Array(20), KW=new Float64Array(54), CNT=new Uint8Array(216);
+  const W={me:0,seats:[0,0,0],hasKit:false,cap:[0,0,0,0],allow:new Uint8Array(5),fixed:[[],[],[],[]],free:[],n0:new Int32Array(5),eff:null,usedPins:true,
+    np:null,kw:null,npFail:0};
   /* Hall:每个有效花色子集 G,G 里剩下的牌数 ≤ G 能去的位置的剩余容量之和 */
   function feas(n,cap){
     for(let G=1;G<32;G++){
@@ -24,8 +28,11 @@ function create(){
     }
     return true;
   }
-  W.prep=function(st,me,pins){
+  W.prep=function(st,me,pins,opt){
+    opt=opt||{};
     K.viewInfo(st,me,U,V);
+    W.np=opt.nopair?noPairs(st,NP):null;
+    if(opt.kodds){ for(let t=0;t<54;t++){ const o=opt.kodds[cat(t,st.ts,st.tr)]; KW[t]=o>0?o:1e-3; } W.kw=KW; } else W.kw=null;
     PL.fill(0); for(let p=0;p<st.logLen;){ const sd=st.log[p], n=st.log[p+1]; for(let k=0;k<n;k++) PL[sd*54+st.log[p+2+k]]++; p+=2+n; }
     const eff=st.tbl.eff, decl=st.declarer, hasKit=me!==decl, seats=[1,2,3].map(k=>(me+k)&3);
     W.me=me; W.seats=seats; W.hasKit=hasKit; W.eff=eff;
@@ -53,23 +60,54 @@ function create(){
     return W;
   };
   const OUT=[[],[],[],[]];
-  W.sample=function(st,rng,WST){
-    const n=Int32Array.from(W.n0), cap=W.cap.slice(), cards=W.free.slice(), eff=W.eff;
-    for(let i=cards.length-1;i>0;i--){ const j=(rng()*(i+1))|0; const x=cards[i]; cards[i]=cards[j]; cards[j]=x; }
-    for(let j=0;j<4;j++){ OUT[j].length=0; for(const t of W.fixed[j]) OUT[j].push(t); }
+  /* 按容量逐张放(t 不能进的位置:断门、或「这门没对子」且这家已有一张 t);走进死路返回 false */
+  function place(cards,n,cap,np){
+    const eff=W.eff;
     for(const t of cards){
       const g=eff[t]; let m=W.allow[g];
+      if(np) for(let j=0;j<3;j++) if(np[W.seats[j]*5+g]&&CNT[j*54+t]) m&=~(1<<j);
       for(;;){
         let tot=0; for(let j=0;j<4;j++) if(m>>j&1) tot+=cap[j];
-        if(tot<=0) throw new Error('eg-worlds: 走进死路');
-        let r=rng()*tot, j=0, last=-1;
+        if(tot<=0){ if(np) return false; throw new Error('eg-worlds: 走进死路'); }
+        let r=rng0()*tot, j=0, last=-1;
         for(j=0;j<4;j++){ if(!(m>>j&1)||cap[j]<=0) continue; last=j; r-=cap[j]; if(r<0) break; }
         if(j===4) j=last;
         n[g]--; cap[j]--;
-        if(feas(n,cap)){ OUT[j].push(t); break; }
+        if(feas(n,cap)){ OUT[j].push(t); CNT[j*54+t]++; break; }
         n[g]++; cap[j]++; m&=~(1<<j);
       }
     }
+    return true;
+  }
+  let rng0=null;
+  function once(rng,np){
+    rng0=rng;
+    const n=Int32Array.from(W.n0), cap=W.cap.slice(), eff=W.eff;
+    let cards=W.free.slice();
+    CNT.fill(0);
+    for(let j=0;j<4;j++){ OUT[j].length=0; for(const t of W.fixed[j]){ OUT[j].push(t); CNT[j*54+t]++; } }
+    if(W.kw&&cap[3]>0){                                  // 先按进底几率比挑满底(挑了会让剩下的放不下就换一张)
+      const ok=new Uint8Array(cards.length); ok.fill(1);
+      while(cap[3]>0){
+        let tot=0; for(let i=0;i<cards.length;i++) if(ok[i]) tot+=W.kw[cards[i]];
+        if(tot<=0) throw new Error('eg-worlds: 底挑不满');
+        let r=rng()*tot, i=0, last=-1;
+        for(i=0;i<cards.length;i++){ if(!ok[i]) continue; last=i; r-=W.kw[cards[i]]; if(r<0) break; }
+        if(i===cards.length) i=last;
+        const t=cards[i], g=eff[t];
+        n[g]--; cap[3]--;
+        if(feas(n,cap)){ OUT[3].push(t); CNT[3*54+t]++; cards.splice(i,1); ok.copyWithin(i,i+1); }
+        else { n[g]++; cap[3]++; ok[i]=0; }
+      }
+      cards=cards.slice(0,cards.length);
+    }
+    for(let i=cards.length-1;i>0;i--){ const j=(rng()*(i+1))|0; const x=cards[i]; cards[i]=cards[j]; cards[j]=x; }
+    return place(cards,n,cap,np);
+  }
+  W.sample=function(st,rng,WST){
+    let ok=false;
+    for(let k=0;k<30&&!ok;k++) ok=once(rng,W.np);
+    if(!ok){ W.npFail++; once(rng,null); }
     K.copy(WST,st);
     for(let j=0;j<3;j++){ const s=W.seats[j], b=s*54; WST.hand.fill(0,b,b+54); for(const t of OUT[j]) WST.hand[b+t]++; }
     if(W.hasKit){ WST.kitty.fill(0); let kp=0; for(const t of OUT[3]){ WST.kitty[t]++; kp+=K.PTS[t]; } WST.kittyPts=kp; }
@@ -78,4 +116,33 @@ function create(){
   W.out=OUT;
   return W;
 }
-module.exports={create};
+/* 牌类(相对主花色 ts、级牌 tr):J 大小王,L 级牌,T2..TA 主花色非级牌,N2..NA 副牌 */
+const RK='23456789TJQKA';
+function cat(t,ts,tr){
+  if(t>=52) return 'J';
+  const s=(t/13)|0, r=t%13+2;
+  if(r===tr) return 'L';
+  return (s===ts?'T':'N')+RK[r-2];
+}
+/* 跟牌透露的「没对子」:NP[座位*5+有效花色] = 1 */
+function noPairs(st,NP){
+  const eff=st.tbl.eff, lg=st.log, C=new Uint8Array(54);
+  NP.fill(0);
+  let p=0, i=0, ls=0, need=0;
+  while(p<st.logLen){
+    const sd=lg[p], n=lg[p+1];
+    if((i&3)===0){
+      ls=eff[lg[p+2]]; need=0;
+      for(let k=0;k<n;k++) if(++C[lg[p+2+k]]===2) need++;
+      for(let k=0;k<n;k++) C[lg[p+2+k]]=0;
+    } else if(need>0){
+      let inS=0, cp=0;
+      for(let k=0;k<n;k++){ const t=lg[p+2+k]; if(eff[t]===ls){ inS++; if(++C[t]===2) cp++; } }
+      for(let k=0;k<n;k++) C[lg[p+2+k]]=0;
+      if(inS===n&&cp<need) NP[sd*5+ls]=1;
+    }
+    p+=2+n; i++;
+  }
+  return NP;
+}
+module.exports={create,cat,noPairs};
