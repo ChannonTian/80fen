@@ -94,7 +94,7 @@ const pnet=require('../ai3/pnet-hook.js');
           // 教练那条路(单独的策略对象):选的牌、概率与牌桌决策一致
           const ce=NN.coachEval(view,i===0?[]:plays); cN++;
           if(!ce) cNull++;
-          else if(!egc&&key(ce.cards)!==key(cards)||Math.abs(ce.p-res.p)>1e-9){ if(over) cMisOver++; else cMis++; }
+          else if(!egc&&(key(ce.cards)!==key(cards)||Math.abs(ce.p-res.p)>1e-9)){ if(over) cMisOver++; else cMis++; }
         }
         if(key(cards)!==key(rc)){
           if(!over&&process.env.DEBUG&&!global.__dbg){ global.__dbg=1;   // DEBUG=1:第一个不一致处,把两边内核状态逐字段比一遍
