@@ -831,7 +831,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.7(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.8(测试版)</div>
 
 
 <script>
@@ -8300,6 +8300,8 @@ const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?locatio
  * 网络没加载完或加载失败时(或任何一次异常)也按它出。没有 declPre 的引擎(内置、历史版本模块)走原来的路径,一个字没变。
  * v0.8.7 起默认 = nn-rl3(rl4p 续跑的 c0807):三个网络结构不变,出牌网络多吃一组「公开信息先验」输入(ai3/prior.js,已打进模块),
  * 亮主 / 扣底 / 出牌接口与 nn-rl2 完全相同;存档里手选 / 记着 'nn-rl2'(已撤)的,和 'nn-rl1' 一样不在 ENGINE_VERSIONS 里,回落到 '' = 默认。
+ * v0.8.8 起 nn-rl3 模块带收官搜索:手里 ≤ 8 张时,网络前 4 手在 16 个按公开信息抽的世界上推演到底,配对差显著才改判
+ * (engines/build-nn.js egHook;在 Web Worker 里算,step() 排 AI 时先 aiPrepare、到点后 afterPrep 等它,见出牌循环)。
  * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
 const DEFAULT_ENGINE='nn-rl3';
 const ENGINE_VERSIONS=ENGINE_PICKER?['v0.7.67','v0.7.0','v0.5.7']:[];   // 可选的历史版本;'' = 默认引擎;正式版为空 → 各座位都是默认
@@ -8427,7 +8429,7 @@ function openSettings(){
     [1,2,3,0].map(s=>`<div class="setRow"><label>${SEAT_NAME[s]}${s===HUMAN?'(托管时)':''}</label>
        <select id="stEng${s}"><option value="">默认:策略网络</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
-    `默认 = 策略网络 nn-rl3:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络,出牌网络还会读一组由公开信息推出的牌分布),不给出牌理由;第一次打开要下载约 15 MB,下完之前按内置引擎出。`+
+    `默认 = 策略网络 nn-rl3:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络,出牌网络还会读一组由公开信息推出的牌分布;收官手里 ≤ 8 张时,还会按场上公开的信息猜别家的牌、把几种出法推演到底再定),不给出牌理由;第一次打开要下载约 15 MB,下完之前按内置引擎出。`+
     `低分造反和规则判定仍按内置引擎(v0.7.67 的手写引擎);教练推荐网络会出的那手(你这一家选了历史版本、或网络还没下完时按内置引擎),理由和「约亏几分」仍按内置引擎算。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
     `v0.5.7 = 0.5 系列最后一版(0.6.x 当年没有单独存下来)。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+
@@ -8790,7 +8792,8 @@ function viewFor(seat){
           buriedKnown:seat===G.declSeat?G.buried:[],
           decl:G.decl,             // 谁亮的什么主(v0.7.15:收官抽样把亮主者的级牌钉在他手里)
           declLog:G.declLog,       // 全部亮主记录(被反掉的那家亮过的也算;信念服务 beliefDecl 用)
-          humanSeat:HUMAN};        // 哪一家是真人(意愿模型的真人修正 willHuman 用;自对弈里没有这个字段)
+          humanSeat:HUMAN,         // 哪一家是真人(意愿模型的真人修正 willHuman 用;自对弈里没有这个字段)
+          levels:M.levels.slice(), dealerKnown:!!G.dealerKnown};   // v0.8.8:nn 引擎收官搜索按亮主者那队的级数钉亮过的级牌(无庄盘另一队亮的级数 ≠ 主的级数)
 }
 
 // 新界面(v0.7.43,来自打牌 UI 测试页):牌面只留左上角的点数与花色(设计系统),分牌在左侧挂分值,两位数收窄。
@@ -9220,10 +9223,13 @@ function step(){
   if(seat===HUMAN){ render(); scheduleHumanAuto(); return; }
   render();
   const trickNoAtSchedule=G.trickNo, posAtSchedule=G.trick.length;
+  const g0=G, tok=G.aiTok=(G.aiTok||0)+1, prep=aiPrepare(seat);
   G.aiTimer=setTimeout(()=>{
     G.aiTimer=null;
+    afterPrep(prep,()=>{
+    if(G!==g0||G.aiTok!==tok) return;     // 等搜索期间换了局 / 悔了牌 / 又排了一次
     // 过期校验:排这一手之后局面若已被推进(换墩/别人先出了/已满),这次回调作废
-    if(G.phase!=='play'||G.trickNo!==trickNoAtSchedule||G.trick.length!==posAtSchedule) return;
+    if(G.phase!=='play'||G.ended||G.trickNo!==trickNoAtSchedule||G.trick.length!==posAtSchedule) return;
     if((G.leader+G.trick.length)%4!==seat) return;
     const view=viewFor(seat);
     let cards, reason='';
@@ -9241,7 +9247,20 @@ function step(){
     }
     G.lastReasons=G.lastReasons||{}; G.lastReasons[seat]=reason;  // 教练模式(M5)复用
     playCards(seat,cards);
+    });
   },aiThinkMs());
+}
+/* v0.8.8:nn 引擎的收官搜索(手里 ≤ 8 张)在 Web Worker 里算 —— 排 AI 出牌时就发出去(prepare 返回 Promise,
+ * 不需要搜 / 没有 Worker 时是 null),和「思考」的停顿同时进行;定时器到点后还没算完就再等,最多 EG_WAIT_MS,
+ * 等不到这一手就用网络首选(引擎那边见 engines/build-nn.js egHook)。不是 nn 引擎(没有 prepare)= 旧行为。 */
+const EG_WAIT_MS=6000;
+function aiPrepare(seat){
+  try{ const E=eng(seat); return E.prepare?E.prepare(viewFor(seat),G.trick.slice()):null; }catch(e){ return null; }
+}
+function afterPrep(prep,go){
+  if(!prep){ go(); return; }
+  let done=false; const fin=()=>{ if(done) return; done=true; go(); };
+  prep.then(fin,fin); setTimeout(fin,EG_WAIT_MS);
 }
 
 /* 「这一手你没得选」:手上剩的牌恰好等于本墩要出的张数 —— 领出时是最后一张,
@@ -9271,8 +9290,11 @@ function scheduleHumanAuto(){
   if(!G.auto&&!forced) return;
   clearTimeout(G.aiTimer);
   const trickNoAtSchedule=G.trickNo, posAtSchedule=G.trick.length;
+  const g0=G, tok=G.aiTok=(G.aiTok||0)+1, prep=forced?null:aiPrepare(HUMAN);
   G.aiTimer=setTimeout(()=>{
     G.aiTimer=null;
+    afterPrep(prep,()=>{
+    if(G!==g0||G.aiTok!==tok) return;
     if(G.phase!=='play'||G.ended) return;
     if(G.trickNo!==trickNoAtSchedule||G.trick.length!==posAtSchedule) return;
     if((G.leader+G.trick.length)%4!==HUMAN) return;
@@ -9297,6 +9319,7 @@ function scheduleHumanAuto(){
        没开托管时「没得选」自动出的那手不拍:悔回去它会马上又自动出掉,反而退不到更早 */
     if(G.auto) recordUndoPoint();
     playCards(HUMAN,cards,forced?'f':'a');
+    });
   }, forced?FORCED_MS:aiThinkMs());
 }
 

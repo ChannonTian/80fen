@@ -42,7 +42,7 @@ const E=NEW;
 /* PNET=<权重目录>[:agree]:新版这一方的**打牌阶段**由 ai3 策略网络决定(亮主 / 埋底仍用引擎);旧版 = 引擎。
  * 做法:随对局维护一份 ai3 内核状态,轮到网络座位时 特征→候选→前向→取最高分→映射回手里的牌对象;甩牌仍过 checkThrow。
  * 带 :agree 时,网络座位的每个决策也算一遍引擎的选择,只统计一致率(领出 / 跟牌 × 前半 / 后半),不改打法。不设 PNET 则下面全部不执行。 */
-let NETP=null, KST=null, KERN=null, AGREE=null, EARLY=0, NSYNC=0, NNET=0;
+let NETP=null, KST=null, KERN=null, AGREE=null, EARLY=0, NSYNC=0, NNET=0, EGS=null, PINS=null;
 if(process.env.PNET){
   const [dir,flag]=process.env.PNET.split(':');
   KERN=require('../ai3/kernel.js'); KST=KERN.newState();
@@ -51,11 +51,18 @@ if(process.env.PNET){
   if(fl.includes('agree')) AGREE={};
   if(fl.includes('early')) EARLY=12;        // :early 只在手牌 > 12 张时用网络,≤ 12 张交还引擎(带搜索)
   const fe=fl.find(f=>/^early=\d+$/.test(f)); if(fe) EARLY=+fe.slice(6);   // :early=N 手牌 ≤ N 张交还引擎
+  /* :eg=1|2 收官搜索(ai3/eg-search.js,与测试版 nn 引擎同一份):手里 ≤ 8 张时在 16 个按公开信息抽的世界上推演网络前 4 个候选;
+   * 1 = npkw,2 = npkw + 别家出牌似然 β0.1。推演用同一份权重的独立策略对象。 */
+  const fg=fl.find(f=>/^eg=\d$/.test(f));
+  if(fg) EGS=require('../ai3/eg-search.js').create({roll:new (require('../ai3/policy.js'))(NETP.net,KERN.makeRng(1)),
+    kodds:JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'..','ai3','kitty-odds.json'),'utf8')).odds,mode:+fg.slice(3)});
 }
 const KBUF=new Uint8Array(64);
 function netCards(seat,hands){        // 网络在当前内核状态上选一手,映射成 seat 手里的牌对象
   const i=NETP.choose(KST), p=KERN.pos[i], L=NETP.buf[p], used=new Set(), out=[];
-  for(let k=0;k<L;k++){ const t=NETP.buf[p+1+k], c=hands[seat].find(x=>x.id%54===t&&!used.has(x.id)); used.add(c.id); out.push(c); }
+  let ts=[]; for(let k=0;k<L;k++) ts.push(NETP.buf[p+1+k]);
+  if(EGS){ const r=EGS.pick(KST,NETP,i,NETP.lastN,PINS); if(r) ts=r.ts; }
+  for(const t of ts){ const c=hands[seat].find(x=>x.id%54===t&&!used.has(x.id)); used.add(c.id); out.push(c); }
   return out;
 }
 function kSync(cards,isLead){          // 把这一手(已过 checkThrow / 合法性修正)喂给内核状态
@@ -84,6 +91,7 @@ function playRound(seed, aiOf){
     if(process.env.LEVEL) M.levels=[+process.env.LEVEL,+process.env.LEVEL];
     const op=OPENM.run(E,seed,M,{deciders:s=>decOf(aiOf(s)),fullRebel:process.env.OPENRB||'scramble'});
     ({hands,trump,declSeat,curDecl,buried,rand}=op); declLog=op.declLog;
+    if(EGS) PINS=require('../ai3/eg-search.js').pinsOf({declLog,trump,declSeat,levels:M.levels,dealerKnown:op.dealerKnown});
   }else{
   const {first}=E.cutForFirst(seed);
   const dl=E.dealRound(seed,first); hands=dl.hands; const kitty=dl.kitty;
@@ -104,6 +112,7 @@ function playRound(seed, aiOf){
   // 亮主信息也进 view(裁判和界面都给;egDeclKnown 靠它把亮主者的级牌钉在他手里)
   curDecl=!best?null:{seat:declSeat,suit:trump.suit,
     strength:trump.suit?best.strength:(E.jokerPairOf(hands[declSeat])||{strength:3}).strength};
+  if(EGS) PINS=require('../ai3/eg-search.js').pinsOf({declLog:curDecl?[curDecl]:[],trump,declSeat,levels:[E.RULES.levelStart,E.RULES.levelStart],dealerKnown:true});
   hands[declSeat].push(...kitty);
   buried=aiOf(declSeat).aiDiscard(hands[declSeat],trump);
   buried.forEach(c=>E.removeCard(hands[declSeat],c));
@@ -239,5 +248,6 @@ console.log(`  庄家守住 ${(100*held/nDecl).toFixed(1)}%  (${held}/${nDecl})�
 if(NETDEC) console.log(`  [PBURY/PBID] 亮主网络前向 ${NETDEC.stat.bidNet} 次(被问 ${NETDEC.stat.bid} 次),扣底网络 ${NETDEC.stat.bury} 次,回退引擎 ${NETDEC.stat.fallback} 次`);
 if(NETP){
   console.log(`  [PNET] 网络接管 ${NNET} 手(领出 ${NETP.stat.lead} / 跟牌 ${NETP.stat.follow},降级或超 cap ${NETP.stat.over}),内核同步不符 ${NSYNC}`);
+  if(EGS){ const t=EGS.stat; console.log(`  [EG] 收官搜索 档 ${EGS.mode}:搜 ${t.n} 步,改判 ${t.chg}(${(100*t.chg/Math.max(1,t.n)).toFixed(1)}%),平均 ${(t.ms/Math.max(1,t.n)).toFixed(0)} ms/步,跳过 ${t.skip},钉牌退回 ${EGS.PS.WS.usedPins?0:'≥1'}、没对子退回 ${EGS.PS.WS.npFail}`); }
   if(AGREE) console.log('  [PNET] 与引擎选择的一致率(候选≥2 的决策):'+Object.keys(AGREE).sort().map(k=>`${k} ${(100*AGREE[k][0]/AGREE[k][1]).toFixed(1)}%(${AGREE[k][1]})`).join('  '));
 }
