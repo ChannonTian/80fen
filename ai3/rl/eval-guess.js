@@ -8,6 +8,7 @@
  * 猜牌办法(--V,逗号分隔;写法见 ai3/eg-pimc.js 的 parse):base = 原样;np = 加「没对子」;kw = 加扣底几率比(ai3/kitty-odds.json);npkw = 两样都加;
  *   后缀 -P β / -B β = 按别家出牌 / 扣底的似然加权重抽(如 npkw-P1)。
  * 每种子一行(断点续跑):{s,nd,go:[分,级],v:{名:{g:[分,级],nc,acc,kpe,nk,ess}}};分 = 本队得分差,级 = 净升级差 / 2(同 eval-egsearch 口径)。
+ * --bel=<权重 json>:读牌网络(ai3/bel-net.js),猜牌办法 bn / bn-T1.3 … 用它(见 eg-pimc.js parse);另记 dw = 每个决策点 16 个世界里不同世界数之和。
  * --acconly=1:只量猜牌准头(不推演,g 全 0)。
  * 注意:各决策点的「改判收益」按一步偏离算、彼此重叠,噪声不比整局小;整局的定论用 eval-egsearch --V=…。 */
 'use strict';
@@ -24,7 +25,8 @@ const E=require('../../ai2/sim.js').loadEngine();
 const pn=X.loadTriple(NEWD,E,'new'), po=X.loadTriple(OLDD,E,'old');
 const dn=X.mkDecider(E,pn,false), dO=X.mkDecider(E,po,false);
 const rp=L.mkPolicy(path.resolve(arg('roll',path.join(NEWD,'play'))),'roll');
-const PS=require('../eg-pimc.js').create({L,K,roll:rp,buryNet:pn.bury.net,W:NW,z:Z,kodds:KODDS}), WS=PS.WS;
+const BELP=arg('bel',''), BEL=BELP?require('../bel-net.js').load(path.resolve(BELP)):null;
+const PS=require('../eg-pimc.js').create({L,K,roll:rp,buryNet:pn.bury.net,W:NW,z:Z,kodds:KODDS,bel:BEL}), WS=PS.WS;
 const VOPT={}; for(const v of VN) VOPT[v]=PS.parse(v);
 const CB=new Uint8Array(64);
 function acc(st,W){                                       // 抽出的世界 W 与真实 st:放对位置的牌数 / 没见过的牌数;底分差
@@ -35,9 +37,9 @@ function acc(st,W){                                       // 抽出的世界 W �
   return [ok/tot,kpe];
 }
 function pimc(st,seat,cands,pins,opt,rs,o){
-  let a=0, k=0, sm=0; const tq=process.hrtime.bigint();
-  const {b}=PS.choose(st,seat,cands,pins,opt,rs,o,(W,mu)=>{ const q=acc(st,W); a+=q[0]*mu; k+=q[1]*mu; sm+=mu; },ACCONLY);
-  o.acc+=a/sm; if(WS.hasKit){ o.kpe+=k/sm; o.nk++; }
+  let a=0, k=0, sm=0; const tq=process.hrtime.bigint(), seen=new Set();
+  const {b}=PS.choose(st,seat,cands,pins,opt,rs,o,(W,mu)=>{ const q=acc(st,W); a+=q[0]*mu; k+=q[1]*mu; sm+=mu; seen.add(WS.seats.map(s=>W.hand.subarray(s*54,s*54+54).join('')).join('|')+(WS.hasKit?W.kitty.join(''):'')); },ACCONLY);
+  o.dw+=seen.size; o.acc+=a/sm; if(WS.hasKit){ o.kpe+=k/sm; o.nk++; }
   o.ms+=Number(process.hrtime.bigint()-tq)/1e6;
   return b;
 }
@@ -80,7 +82,7 @@ const t0=Date.now(); let nrun=0;
 for(let s=0;s<N;s++){
   const seed=S0+s; if(done.has(seed)) continue;
   const row={s:seed,nd:0,go:[0,0],v:{}};
-  for(const v of VN) row.v[v]={g:[0,0],nc:0,acc:0,kpe:0,nk:0,ess:0,ms:0};
+  for(const v of VN) row.v[v]={g:[0,0],nc:0,acc:0,kpe:0,nk:0,ess:0,ms:0,dw:0};
   for(const nt of [0,1]){
     const op=X.openGame(E,seed,{learn:[nt===0,nt===1],learnDec:dn,oppDec:dO,rb:RB});
     playOne(op,nt,row);

@@ -29,20 +29,24 @@ function create(o){
   /* 猜牌办法 = 底子[-P β][-B β][-M m][-H h]:底子 base(均匀)/ np(+「没对子」)/ kw(+扣底几率比)/ npkw(两样);
    *   -P 按别家出牌在打牌网络下的似然加权(指数 β),-B 按底牌在扣底网络下的似然加权(有 kw 时除掉 kw 的偏置),
    *   -M 先抽 m 个世界(默认 4W),-H 只算出牌时手里 ≤ h 张的那些出牌(默认全算);
+   *   bn = nopair + 读牌网络(create 的 o.bel,ai3/bel-net.js)出的每张牌落点概率;-T τ = 网络 logits 的温度(默认 1,>1 更分散)。
    *   -L f 只给量尺子用:偷看,把 f 比例的没见过的牌钉到真实位置 */
   P.parse=function(v){
-    const a=v.split('-'), base={base:{},np:{nopair:true},kw:{kodds:o.kodds},npkw:{nopair:true,kodds:o.kodds}}[a[0]];
+    const a=v.split('-'), base={base:{},np:{nopair:true},kw:{kodds:o.kodds},npkw:{nopair:true,kodds:o.kodds},bn:{nopair:true,bel:true}}[a[0]];
     if(!base) throw new Error('未知猜牌办法 '+v);
     const r=Object.assign({},base);
     if(r.kodds===undefined&&(a[0]==='kw'||a[0]==='npkw')) throw new Error('kw 要 kodds');
+    if(r.bel&&!o.bel) throw new Error('bn 要读牌网络(create 的 o.bel)');
     for(const x of a.slice(1)){ const k=x[0], val=+x.slice(1);
-      if(k==='P') r.P=val; else if(k==='B') r.B=val; else if(k==='L') r.leak=val; else if(k==='M') r.M=val; else if(k==='H') r.H=val; else throw new Error('未知后缀 '+x); }
+      if(k==='P') r.P=val; else if(k==='B') r.B=val; else if(k==='L') r.leak=val; else if(k==='M') r.M=val; else if(k==='H') r.H=val; else if(k==='T') r.T=val; else throw new Error('未知后缀 '+x); }
     if((r.P||r.B)&&!r.M) r.M=4*NW;
     if(r.H===undefined) r.H=99;
     return r;
   };
   P.choose=function(st,seat,cands,pins,opt,rs,stat,onWorld,noRoll){
-    WS.prep(st,seat,pins,opt.leak?Object.assign({},opt,{leakSeed:rs}):opt);
+    let po=opt.leak?Object.assign({},opt,{leakSeed:rs}):opt;
+    if(opt.bel===true) po=Object.assign({},po,{bel:(s2,m2,p2,W2)=>o.bel.probs(s2,m2,p2,W2,opt.T||1)});
+    WS.prep(st,seat,pins,po);
     const wr=K.makeRng((rs*2654435761)>>>0), M=opt.M||NW;
     while(WP.length<M) WP.push(K.newState());
     for(let m=0;m<M;m++) WS.sample(st,wr,WP[m]);

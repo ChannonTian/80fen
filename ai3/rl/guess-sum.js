@@ -14,8 +14,8 @@ console.log(`偷看上限            分/局 ${f(op)} ±${ope.toFixed(2)}  级/�
 for(const v of VN){
   const [p,pe]=ms(rows.map(r=>r.v[v].g[0]/2)), [l,le]=ms(rows.map(r=>r.v[v].g[1]/2));
   const nc=rows.reduce((a,r)=>a+r.v[v].nc,0), ac=rows.reduce((a,r)=>a+r.v[v].acc,0), kp=rows.reduce((a,r)=>a+r.v[v].kpe,0), nk=rows.reduce((a,r)=>a+r.v[v].nk,0);
-  const tms=rows.reduce((a,r)=>a+(r.v[v].ms||0),0), es=rows.reduce((a,r)=>a+(r.v[v].ess||0),0);
-  console.log(`${v.padEnd(14)} 改判收益 分/局 ${f(p)} ±${pe.toFixed(2)}  级/局 ${f(l,3)} ±${le.toFixed(3)}  改判 ${(100*nc/nd).toFixed(1)}%  放对 ${(100*ac/nd).toFixed(1)}%  底分误差 ${nk?(kp/nk).toFixed(1):'-'}`+(tms?`  ${(tms/nd).toFixed(0)}ms/步`:'')+(es?`  有效世界 ${(100*es/nd).toFixed(0)}%`:''));
+  const dw=rows.reduce((a,r)=>a+(r.v[v].dw||0),0), tms=rows.reduce((a,r)=>a+(r.v[v].ms||0),0), es=rows.reduce((a,r)=>a+(r.v[v].ess||0),0);
+  console.log(`${v.padEnd(14)} 改判收益 分/局 ${f(p)} ±${pe.toFixed(2)}  级/局 ${f(l,3)} ±${le.toFixed(3)}  改判 ${(100*nc/nd).toFixed(1)}%  放对 ${(100*ac/nd).toFixed(1)}%  底分误差 ${nk?(kp/nk).toFixed(1):'-'}`+(tms?`  ${(tms/nd).toFixed(0)}ms/步`:'')+(dw?`  不同世界 ${(dw/nd).toFixed(1)}/16`:'')+(es?`  有效世界 ${(100*es/nd).toFixed(0)}%`:''));
 }
 const b=VN[0];
 for(const v of VN.slice(1)){
