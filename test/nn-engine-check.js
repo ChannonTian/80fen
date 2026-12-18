@@ -11,11 +11,16 @@
  * MIX=1:1、3 号座位实际由页面引擎出牌(它会甩牌、成立 / 不成立都有),nn 与参照照样在每个决策点各选一手来比 ——
  * 专门用来覆盖「历史里有甩牌」的重放(rawLead 路径);纯 nn 自打几乎不甩牌。
  * v0.8.4 起每个决策点还查教练那条路(NOCOACH=1 关掉):结果带的概率自洽(top[0] = 选中的那手、p = probOf(选中) = top[0].p、
- * top 按概率降序、0 < p ≤ 1),coachEval(view, plays)(单独的策略对象)选的牌和概率与牌桌决策一致(over/trunc 单独计)。 */
+ * top 按概率降序、0 < p ≤ 1),coachEval(view, plays)(单独的策略对象)选的牌和概率与牌桌决策一致(over/trunc 单独计)。
+ * v0.8.8 起模块带收官搜索(engine.eg,默认开):EG=0(默认)先把它关掉 = v0.8.7 行为的零点对照;EG=1|2 两边都开同一档
+ * (参照 = pnet-hook 的 :eg=,真手牌内核状态上同一份 ai3/eg-search.js),view 带 declLog / levels / dealerKnown(同页面 viewFor),
+ * 逐手比;被搜索改判的那手 top[0] = 改判后的牌、其余仍按概率降序,教练(不搜)只和没改判的比。
+ * WORKER=1(配 EG):假 Worker —— 另开一个 vm 按 Worker 的样子(没有 document、有 importScripts / self.postMessage)再加载同一个模块文件,
+ * 消息过 structuredClone、异步投递;每个决策前像页面那样先 await prepare(view, plays),再 aiChoose…(应当全部命中 Worker 的结果)。 */
 'use strict';
 const fs=require('fs'), vm=require('vm'), path=require('path');
 const ROOT=path.join(__dirname,'..');
-const MIX=!!process.env.MIX;
+const MIX=!!process.env.MIX, EG=+(process.env.EG||0);
 const N=+process.argv[2]||200, S0=+process.argv[3]||0, NAME=process.argv[4]||'nn-rl3', PAGE=process.argv[5]||'80fen-test.html';
 
 function loadPage(f){
@@ -34,14 +39,24 @@ const pnet=require('../ai3/pnet-hook.js');
     fetch:async u=>{ const p=path.join(ROOT,new URL(String(u)).pathname);
       const b=fs.readFileSync(p); return {ok:true,arrayBuffer:async()=>b.buffer.slice(b.byteOffset,b.byteOffset+b.length)}; },
     document:{currentScript:{src:`http://127.0.0.1/engines/${NAME}.js`}}};
+  if(process.env.WORKER){
+    sb.Worker=class{ constructor(src){ const me=this, wsb={console:sb.console,performance,URL,importScripts(){}};
+        wsb.self=wsb; wsb.postMessage=m=>{ const c=structuredClone(m); setImmediate(()=>me.onmessage&&me.onmessage({data:c})); };
+        vm.createContext(wsb); vm.runInContext(fs.readFileSync(path.join(ROOT,'engines',NAME+'.js'),'utf8'),wsb); this.w=wsb; }
+      postMessage(m,tr){ const c=structuredClone(m,{transfer:tr||[]}); setImmediate(()=>this.w.onmessage({data:c})); } };
+  }
   sb.window=sb; sb.__CUR_ENGINE=E; vm.createContext(sb);
   vm.runInContext(fs.readFileSync(path.join(ROOT,'engines',NAME+'.js'),'utf8'),sb);
   await sb.__ENGINE_WAIT[NAME];
   const NN=sb.__ENGINES[NAME], stat=NN.stat;
-  const ref=pnet.create(process.env.PNET?path.resolve(ROOT,process.env.PNET):path.join(ROOT,'ai3/out/rl4p/ckpt/c0807/play'));   // nn-rl3 的出牌网络 = 阶段 3 终轮 c0807/play;对 nn-rl1 时 PNET=ai3/out/net-rl1
+  if('eg' in NN) NN.eg=EG; else if(EG) throw new Error('这个模块没有收官搜索');
+  if(process.env.WORKER){ await new Promise(r=>setTimeout(r,200)); if(NN.stat.egWorkerErr) throw new Error('Worker:'+NN.stat.egWorkerErr); }
+  let nPrep=0;
+  const ref=pnet.create(process.env.PNET?path.resolve(ROOT,process.env.PNET):path.join(ROOT,'ai3/out/rl4p/ckpt/c0807/play')+(EG?':eg='+EG:''));
+  const ES=require('../ai3/eg-search.js');   // nn-rl3 的出牌网络 = 阶段 3 终轮 c0807/play;对 nn-rl1 时 PNET=ai3/out/net-rl1
   const key=cs=>cs.map(pnet.typeOf).sort((a,b)=>a-b).join(',');
 
-  let dec=0, mis=0, misOver=0, forcedThrow=0, refNsync=0, illegalFollow=0, rounds=0;
+  let egChanged=0, dec=0, mis=0, misOver=0, forcedThrow=0, refNsync=0, illegalFollow=0, rounds=0;
   const COACH=!process.env.NOCOACH; let cN=0, cNull=0, cMis=0, cMisOver=0, pBad=0, pSum=0; const pBadEx=[];
   const examples=[];
   const t0=Date.now();
@@ -49,15 +64,18 @@ const pnet=require('../ai3/pnet-hook.js');
     const level=2+(s%13);
     const o=opening(E,s,level), {hands,buried,trump,declSeat,curDecl,rand}=o;
     ref.begin(hands,buried,trump,declSeat);
+    const declLog=curDecl?[curDecl]:[];
+    if(EG) ref.setPins(ES.pinsOf({declLog,trump,declSeat,levels:[level,level],dealerKnown:true}));
     const declTeam=declSeat%2, history=[]; let leader=declSeat, tricks=0;
     while(hands.some(h=>h.length)){
       const plays=[];
       for(let i=0;i<4;i++){
         const seat=(leader+i)%4;
         const view={seat,hand:hands[seat],trump,declSeat,history:[...history,...plays],
-                    buriedKnown:seat===declSeat?buried:[],decl:curDecl,humanSeat:0};
+                    buriedKnown:seat===declSeat?buried:[],decl:curDecl,declLog,levels:[level,level],dealerKnown:true,humanSeat:0};
         const pol=NN.stat.policy, ov0=pol.over+pol.trunc, rv0=ref.P.stat.over+ref.P.stat.trunc;
         let cards, fb0=stat.fallback;
+        if(process.env.WORKER){ const pr=NN.prepare(view,i===0?[]:plays.slice()); if(pr){ nPrep++; await pr; } }
         const res=i===0?NN.aiChooseLead(view):NN.aiChooseFollow(view,plays); cards=res.cards;
         const rc=ref.pick(hands[seat]);
         dec++;
@@ -67,7 +85,8 @@ const pnet=require('../ai3/pnet-hook.js');
           const t=res.top||[], bad=[];
           if(!(res.p>0&&res.p<=1+1e-9)) bad.push('p='+res.p);
           if(!t.length||key(t[0].cards)!==key(cards)||Math.abs(t[0].p-res.p)>1e-12) bad.push('top[0]≠选中');
-          for(let k=1;k<t.length;k++) if(t[k].p>t[k-1].p+1e-12) bad.push('top 没按降序');
+          const egc=res.reason==='策略网络 + 收官搜索'; if(egc) egChanged++;
+          for(let k=egc?2:1;k<t.length;k++) if(t[k].p>t[k-1].p+1e-12) bad.push('top 没按降序');
           const pc=res.probOf&&res.probOf(cards); if(pc==null||Math.abs(pc-res.p)>1e-9) bad.push('probOf(选中)='+pc);
           if(t.reduce((a,x)=>a+x.p,0)>1+1e-9) bad.push('top 概率和 > 1');
           if(bad.length){ pBad++; if(pBadEx.length<3) pBadEx.push({seed:s,seat,bad}); }
@@ -75,7 +94,7 @@ const pnet=require('../ai3/pnet-hook.js');
           // 教练那条路(单独的策略对象):选的牌、概率与牌桌决策一致
           const ce=NN.coachEval(view,i===0?[]:plays); cN++;
           if(!ce) cNull++;
-          else if(key(ce.cards)!==key(cards)||Math.abs(ce.p-res.p)>1e-9){ if(over) cMisOver++; else cMis++; }
+          else if(!egc&&(key(ce.cards)!==key(cards)||Math.abs(ce.p-res.p)>1e-9)){ if(over) cMisOver++; else cMis++; }
         }
         if(key(cards)!==key(rc)){
           if(!over&&process.env.DEBUG&&!global.__dbg){ global.__dbg=1;   // DEBUG=1:第一个不一致处,把两边内核状态逐字段比一遍
@@ -114,11 +133,13 @@ const pnet=require('../ai3/pnet-hook.js');
   console.log(`  候选超 cap:nn ${stat.policy.over}/截断 ${stat.policy.trunc};参照 ${ref.P.stat.over}/${ref.P.stat.trunc}`);
   console.log(`  过 checkThrow 被改出(甩牌不成立)${forcedThrow},跟牌不合法被 genFollow 换掉 ${illegalFollow},参照内核同步不符 ${ref.nsync}`);
   console.log(`  nn 平均 ${(stat.ms/Math.max(1,nnDec)).toFixed(3)} ms/决策(含重建状态)`);
+  if(process.env.WORKER) console.log(`  Worker:prepare 发出 ${nPrep} 次,结果来自 Worker ${stat.egWorker},等不到 ${stat.egLate},Worker 错误 ${stat.egWorkerErr}`);
+  if('eg' in NN) console.log(`  收官搜索 档 ${NN.eg}:搜 ${stat.eg} 步,改判 ${stat.egChg}(牌桌看到 ${egChanged}),出错 ${stat.egFail},平均 ${(stat.egMs/Math.max(1,stat.eg)).toFixed(0)} ms/步,最长 ${stat.egMaxMs.toFixed(0)} ms;参照搜 ${ref.egs?ref.egs.stat.n:0} 步 改判 ${ref.egs?ref.egs.stat.chg:0}`);
   if(COACH){
     console.log(`  概率自洽:不符 ${pBad}(选中那手的平均概率 ${(pSum/Math.max(1,cN)).toFixed(3)})${pBadEx.length?' 例 '+JSON.stringify(pBadEx):''}`);
     console.log(`  教练 coachEval ${cN} 次:返回 null ${cNull},与牌桌决策不一致 非 over/trunc ${cMis} / over/trunc ${cMisOver};平均 ${(stat.coachMs/Math.max(1,cN)).toFixed(3)} ms/次`);
   }
   if(warns.length) console.log('  console.warn:',[...new Set(warns)].join(' | '));
   for(const e of examples) console.log('  例:',JSON.stringify(e));
-  process.exitCode=(mis||stat.fallback||pBad||cNull||cMis)?1:0;
+  process.exitCode=(mis||stat.fallback||pBad||cNull||cMis||(EG&&stat.egFail))?1:0;
 })().catch(e=>{ console.error(e); process.exit(2); });

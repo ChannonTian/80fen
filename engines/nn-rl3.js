@@ -1646,6 +1646,405 @@ class BuryPolicy{
 module.exports=BuryPolicy;
 
 };
+__defs["eg-worlds"]=function(module,exports,require){
+/* ai3/eg-worlds.js —— 收官搜索的世界抽样:在内核状态 st 上,只用座位 me 合法知道的东西,给别家三家(+ me 不是庄家时的底)抽一副牌。
+ *   const W=require('./eg-worlds.js').create();
+ *   W.prep(st,me,pins)        // pins:可选,4 × Uint8Array(54)(开局里公开亮出的牌,见 bury-search.pinsFromLog;按座位、牌种计张数)
+ *   W.sample(st,rng,WST)      // 把 st 拷进 WST,别家手牌(和底)换成抽出来的;返回 WST
+ * 用到的公开信息:没见过的牌(K.viewInfo:2 − 自己手里 − 出过的 − 自己是庄家时的底)、已暴露的断门(有效花色,主 = 4)、
+ *   各家剩余张数、亮主亮出的牌(没出掉的钉在亮牌者手里;亮牌者是庄家且已断这门 → 在底里)。
+ * 可选(prep 的第 4 个参数 opt):
+ *   opt.nopair —— 跟牌结构透露的「这门没对子了」:领出里有 need 对、某家这门跟满了却只跟了 cp < need 对 → 那一刻起这家这门没有对子(硬约束)。
+ *   opt.kodds  —— 底牌是庄家挑的:牌类 → 进底几率比(ai3/kitty-odds.json 的 odds,牌类见 cat());先按几率比逐张挑满底,再把其余牌均匀分给三家。
+ *   opt.leak   —— 只给量尺子用(偷看):把这个比例的没见过的牌钉到真实位置(opt.leakSeed 定挑哪些),看猜得更准能值多少。
+ * 没用的:出牌习惯。
+ * 抽法:钉住的牌先放;其余牌随机排序后逐张放,落到每个允许位置的概率 ∝ 该位置剩余容量,放之前用 Hall 条件(5 个有效花色 × 4 个位置)
+ *   确认剩下的还放得下 —— 不会走进死路;分布接近、但不严格等于约束下的均匀分布。 */
+'use strict';
+const K=require('./kernel.js');
+
+function create(){
+  const U=new Uint8Array(54), V=new Uint8Array(20), PL=new Uint8Array(216), NP=new Uint8Array(20), KW=new Float64Array(54), CNT=new Uint8Array(216);
+  const W={me:0,seats:[0,0,0],hasKit:false,cap:[0,0,0,0],allow:new Uint8Array(5),fixed:[[],[],[],[]],free:[],n0:new Int32Array(5),eff:null,usedPins:true,
+    np:null,kw:null,npFail:0};
+  /* Hall:每个有效花色子集 G,G 里剩下的牌数 ≤ G 能去的位置的剩余容量之和 */
+  function feas(n,cap){
+    for(let G=1;G<32;G++){
+      let sn=0, sl=0;
+      for(let g=0;g<5;g++) if(G>>g&1){ sn+=n[g]; sl|=W.allow[g]; }
+      if(!sn) continue;
+      let sc=0; for(let j=0;j<4;j++) if(sl>>j&1) sc+=cap[j];
+      if(sn>sc) return false;
+    }
+    return true;
+  }
+  W.prep=function(st,me,pins,opt){
+    opt=opt||{};
+    K.viewInfo(st,me,U,V);
+    W.np=opt.nopair?noPairs(st,NP):null;
+    if(opt.kodds){ for(let t=0;t<54;t++){ const o=opt.kodds[cat(t,st.ts,st.tr)]; KW[t]=o>0?o:1e-3; } W.kw=KW; } else W.kw=null;
+    PL.fill(0); for(let p=0;p<st.logLen;){ const sd=st.log[p], n=st.log[p+1]; for(let k=0;k<n;k++) PL[sd*54+st.log[p+2+k]]++; p+=2+n; }
+    const eff=st.tbl.eff, decl=st.declarer, hasKit=me!==decl, seats=[1,2,3].map(k=>(me+k)&3);
+    W.me=me; W.seats=seats; W.hasKit=hasKit; W.eff=eff;
+    for(let g=0;g<5;g++){ let m=hasKit?8:0; for(let j=0;j<3;j++) if(!V[seats[j]*5+g]) m|=1<<j; W.allow[g]=m; }
+    const build=(usePins)=>{
+      const cap=[st.hn[seats[0]],st.hn[seats[1]],st.hn[seats[2]],hasKit?8:0], rem=Uint8Array.from(U), fixed=[[],[],[],[]];
+      if(usePins&&pins) for(let j=0;j<3;j++){
+        const s=seats[j];
+        for(let t=0;t<54;t++){
+          let n=pins[s][t]-PL[s*54+t]; if(n<=0) continue;
+          let slot=j;
+          if(V[s*5+eff[t]]){ if(s===decl&&hasKit) slot=3; else continue; }
+          for(let k=0;k<n&&rem[t]>0&&cap[slot]>0;k++){ fixed[slot].push(t); rem[t]--; cap[slot]--; }
+        }
+      }
+      const free=[], n0=new Int32Array(5);
+      for(let t=0;t<54;t++) for(let k=0;k<rem[t];k++){ free.push(t); n0[eff[t]]++; }
+      return {cap,fixed,free,n0};
+    };
+    let b=build(true); W.usedPins=true;
+    const tot=b.cap[0]+b.cap[1]+b.cap[2]+b.cap[3];
+    if(tot!==b.free.length) throw new Error(`eg-worlds: 没见过的牌 ${b.free.length} ≠ 容量 ${tot}`);
+    if(!feas(b.n0,b.cap)){ b=build(false); W.usedPins=false; if(!feas(b.n0,b.cap)) throw new Error('eg-worlds: 约束无解'); }
+    if(opt.leak>0){                                     // 量尺子用(偷看):随机把 leak 比例的没见过的牌钉到真实位置(st 须是真实状态)
+      const tr=[]; for(let j=0;j<4;j++){ const c=new Int32Array(54);
+        for(let t=0;t<54;t++) c[t]=j<3?st.hand[seats[j]*54+t]:(hasKit?st.kitty[t]:0);
+        for(const t of b.fixed[j]) c[t]--; tr.push(c); }
+      const cp=[]; for(const t of b.free){ let j=0; while(tr[j][t]<=0) j++; tr[j][t]--; cp.push([t,j]); }
+      const lr=K.makeRng(((opt.leakSeed||1)*40503+17)>>>0);
+      for(let i=cp.length-1;i>0;i--){ const k=(lr()*(i+1))|0; const x=cp[i]; cp[i]=cp[k]; cp[k]=x; }
+      const nl=Math.round(opt.leak*cp.length), free=[], n0=new Int32Array(5), fixed=b.fixed.map(a=>a.slice()), cap=b.cap.slice();
+      for(let i=0;i<cp.length;i++){ const [t,j]=cp[i]; if(i<nl){ fixed[j].push(t); cap[j]--; } else { free.push(t); n0[eff[t]]++; } }
+      b={cap,fixed,free,n0};
+    }
+    W.cap=b.cap; W.fixed=b.fixed; W.free=b.free; W.n0=b.n0;
+    return W;
+  };
+  const OUT=[[],[],[],[]];
+  /* 按容量逐张放(t 不能进的位置:断门、或「这门没对子」且这家已有一张 t);走进死路返回 false */
+  function place(cards,n,cap,np){
+    const eff=W.eff;
+    for(const t of cards){
+      const g=eff[t]; let m=W.allow[g];
+      if(np) for(let j=0;j<3;j++) if(np[W.seats[j]*5+g]&&CNT[j*54+t]) m&=~(1<<j);
+      for(;;){
+        let tot=0; for(let j=0;j<4;j++) if(m>>j&1) tot+=cap[j];
+        if(tot<=0){ if(np) return false; throw new Error('eg-worlds: 走进死路'); }
+        let r=rng0()*tot, j=0, last=-1;
+        for(j=0;j<4;j++){ if(!(m>>j&1)||cap[j]<=0) continue; last=j; r-=cap[j]; if(r<0) break; }
+        if(j===4) j=last;
+        n[g]--; cap[j]--;
+        if(feas(n,cap)){ OUT[j].push(t); CNT[j*54+t]++; break; }
+        n[g]++; cap[j]++; m&=~(1<<j);
+      }
+    }
+    return true;
+  }
+  let rng0=null;
+  function once(rng,np){
+    rng0=rng;
+    const n=Int32Array.from(W.n0), cap=W.cap.slice(), eff=W.eff;
+    let cards=W.free.slice();
+    CNT.fill(0);
+    for(let j=0;j<4;j++){ OUT[j].length=0; for(const t of W.fixed[j]){ OUT[j].push(t); CNT[j*54+t]++; } }
+    if(W.kw&&cap[3]>0){                                  // 先按进底几率比挑满底(挑了会让剩下的放不下就换一张)
+      const ok=new Uint8Array(cards.length); ok.fill(1);
+      while(cap[3]>0){
+        let tot=0; for(let i=0;i<cards.length;i++) if(ok[i]) tot+=W.kw[cards[i]];
+        if(tot<=0) throw new Error('eg-worlds: 底挑不满');
+        let r=rng()*tot, i=0, last=-1;
+        for(i=0;i<cards.length;i++){ if(!ok[i]) continue; last=i; r-=W.kw[cards[i]]; if(r<0) break; }
+        if(i===cards.length) i=last;
+        const t=cards[i], g=eff[t];
+        n[g]--; cap[3]--;
+        if(feas(n,cap)){ OUT[3].push(t); CNT[3*54+t]++; cards.splice(i,1); ok.copyWithin(i,i+1); }
+        else { n[g]++; cap[3]++; ok[i]=0; }
+      }
+      cards=cards.slice(0,cards.length);
+    }
+    for(let i=cards.length-1;i>0;i--){ const j=(rng()*(i+1))|0; const x=cards[i]; cards[i]=cards[j]; cards[j]=x; }
+    return place(cards,n,cap,np);
+  }
+  W.sample=function(st,rng,WST){
+    let ok=false;
+    for(let k=0;k<30&&!ok;k++) ok=once(rng,W.np);
+    if(!ok){ W.npFail++; once(rng,null); }
+    K.copy(WST,st);
+    for(let j=0;j<3;j++){ const s=W.seats[j], b=s*54; WST.hand.fill(0,b,b+54); for(const t of OUT[j]) WST.hand[b+t]++; }
+    if(W.hasKit){ WST.kitty.fill(0); let kp=0; for(const t of OUT[3]){ WST.kitty[t]++; kp+=K.PTS[t]; } WST.kittyPts=kp; }
+    return WST;
+  };
+  W.out=OUT;
+  return W;
+}
+/* 牌类(相对主花色 ts、级牌 tr):J 大小王,L 级牌,T2..TA 主花色非级牌,N2..NA 副牌 */
+const RK='23456789TJQKA';
+function cat(t,ts,tr){
+  if(t>=52) return 'J';
+  const s=(t/13)|0, r=t%13+2;
+  if(r===tr) return 'L';
+  return (s===ts?'T':'N')+RK[r-2];
+}
+/* 跟牌透露的「没对子」:NP[座位*5+有效花色] = 1 */
+function noPairs(st,NP){
+  const eff=st.tbl.eff, lg=st.log, C=new Uint8Array(54);
+  NP.fill(0);
+  let p=0, i=0, ls=0, need=0;
+  while(p<st.logLen){
+    const sd=lg[p], n=lg[p+1];
+    if((i&3)===0){
+      ls=eff[lg[p+2]]; need=0;
+      for(let k=0;k<n;k++) if(++C[lg[p+2+k]]===2) need++;
+      for(let k=0;k<n;k++) C[lg[p+2+k]]=0;
+    } else if(need>0){
+      let inS=0, cp=0;
+      for(let k=0;k<n;k++){ const t=lg[p+2+k]; if(eff[t]===ls){ inS++; if(++C[t]===2) cp++; } }
+      for(let k=0;k<n;k++) C[lg[p+2+k]]=0;
+      if(inS===n&&cp<need) NP[sd*5+ls]=1;
+    }
+    p+=2+n; i++;
+  }
+  return NP;
+}
+module.exports={create,cat,noPairs};
+
+};
+__defs["eg-lik"]=function(module,exports,require){
+/* ai3/eg-lik.js —— 收官猜牌的「像不像」:一个抽出的世界,能多好地解释别家已经出过的牌(和庄家扣的底)。
+ *   const LK=require('./eg-lik.js').create(L,K,playPol,buryNet);
+ *   LK.play(WST,me,minHn)   // 从开打重放到现在:别家每次出牌(候选 > 1、出牌时手里 ≤ minHn 张)在打牌网络 softmax 下的对数概率之和
+ *   LK.bury(WST)            // 底牌在扣底网络下的对数概率(8 步自回归;顺序取「每步在剩下的底牌里挑网络最想扣的」,是一个下界近似)
+ * WST:抽出的世界(K 状态,别家手牌 + 底已换);开打时的手牌 = 现在的手牌 + 各自出过的牌。网络 = 我们自己的(对方真实是谁不知道)。 */
+'use strict';
+const BF=require('./bury-feat.js');
+function create(L,K,pol,buryNet){
+  const R=K.newState(), CB=new Uint8Array(64), H=[[],[],[],[]], KT=[], C=new Uint8Array(54);
+  const BS=new Uint8Array(BF.SD), BC=new Uint8Array(64*BF.CD), BSC=new Float32Array(64);
+  function start(W){
+    for(let s=0;s<4;s++){ const h=H[s]; h.length=0; for(let t=0;t<54;t++) for(let k=0;k<W.hand[s*54+t];k++) h.push(t); }
+    for(let p=0;p<W.logLen;){ const sd=W.log[p], n=W.log[p+1]; for(let k=0;k<n;k++) H[sd].push(W.log[p+2+k]); p+=2+n; }
+    KT.length=0; for(let t=0;t<54;t++) for(let k=0;k<W.kitty[t];k++) KT.push(t);
+  }
+  function play(W,me,minHn){
+    start(W);
+    K.reset(R,H,KT,W.ts,W.tr,W.declarer);
+    let ll=0;
+    for(let p=0;p<W.logLen;){
+      const sd=W.log[p], n=W.log[p+1];
+      if(sd!==me&&R.hn[sd]<=minHn){
+        const nc=L.evalPolicy(pol,R);
+        if(nc>1){
+          for(let k=0;k<n;k++) C[W.log[p+2+k]]++;
+          let hit=-1;
+          for(let i=0;i<nc&&hit<0;i++){ const q=K.pos[i]; if(pol.buf[q]!==n) continue;
+            let ok=true; for(let k=1;k<=n;k++) if(--C[pol.buf[q+k]]<0) ok=false;
+            for(let k=1;k<=n;k++) C[pol.buf[q+k]]++;
+            if(ok) hit=i; }
+          for(let k=0;k<n;k++) C[W.log[p+2+k]]=0;
+          if(hit>=0){ let m=-Infinity; for(let i=0;i<nc;i++) if(pol.sc[i]>m) m=pol.sc[i];
+            let z=0; for(let i=0;i<nc;i++) z+=Math.exp(pol.sc[i]-m); ll+=pol.sc[hit]-m-Math.log(z); }
+        }
+      }
+      CB[0]=n; for(let k=0;k<n;k++) CB[1+k]=W.log[p+2+k];
+      if(R.nPlays===0) K.playLeadRaw(R,CB,0); else K.playFollow(R,CB,0);
+      p+=2+n;
+    }
+    return ll;
+  }
+  function bury(W){
+    start(W);
+    const d=W.declarer, types=H[d].concat(KT), bc=BF.mkCtx(types,W.ts,W.tr);
+    for(const t of KT) C[t]++;
+    let ll=0;
+    for(let k=0;k<8;k++){
+      const nc=BF.step(bc,BS,BC); buryNet.scores(BS,BC,nc,BSC);
+      let m=-Infinity, ch=-1;
+      for(let i=0;i<nc;i++){ if(BSC[i]>m) m=BSC[i]; const t=bc.inv[bc.cslot[i]]; if(C[t]>0&&(ch<0||BSC[i]>BSC[ch])) ch=i; }
+      let z=0; for(let i=0;i<nc;i++) z+=Math.exp(BSC[i]-m);
+      ll+=BSC[ch]-m-Math.log(z);
+      C[bc.inv[bc.cslot[ch]]]--; BF.take(bc,ch);
+    }
+    return ll;
+  }
+  return {play,bury,R};
+}
+module.exports={create};
+
+};
+__defs["eg-pimc"]=function(module,exports,require){
+/* ai3/eg-pimc.js —— 收官真搜索的选牌(eval-egsearch / eval-guess 共用;以后搬进浏览器也从这里搬)。
+ *   const P=require('./eg-pimc.js').create({L,K,roll:<打牌网络>,buryNet:<扣底网络>,W:16,z:1,kodds:<ai3/kitty-odds.json 的 odds>});
+ *   const opt=P.parse('npkw-P1');                 // 猜牌办法,见 parse
+ *   const {b,gain}=P.choose(st,seat,cands,pins,opt,rs,stat,onWorld);   // cands:候选(各自 [len,牌…]),第 0 个 = 网络首选
+ * 选法:抽 W 个世界(别家手牌 + 不是庄家时的底),每个候选在每个世界上用推演网络 argmax 打完,算本队效用 L.utility;
+ *   候选 c 对首选的配对差均值 > z × 标准误且 > 0 才改判,取均值最大的。
+ *   带似然(-P / -B)时先抽 M 个世界,按「像不像」加权,系统重抽 W 个(重复的世界只推演一次,按次数加权;标准误按有效样本数)。
+ * stat(可选):ess(有效样本数 / M 之和)。onWorld(W,次数)(可选):每个用到的世界回调一次(量猜牌准头用)。noRoll:只抽世界不推演(只量准头)。 */
+'use strict';
+function create(o){
+  const {L,K}=o, NW=o.W||16, Z=o.z===undefined?1:o.z;
+  const WS=require('./eg-worlds.js').create(), LK=require('./eg-lik.js').create(L,K,o.roll,o.buryNet);
+  const RST=K.newState(), WP=[], LW=new Float64Array(256), MU=new Int32Array(256);
+  const P={WS,LK,lastPts:0,lastLv:0};
+  /* 候选 cand 打下去,四家都 argmax 打完;返回本队效用,P.lastPts = 本队得分,P.lastLv = 净升级 */
+  P.rollout=function(st,cand,seat,rseed){
+    K.copy(RST,st); o.roll.rng=K.makeRng(rseed);
+    if(RST.nPlays===0) K.playLead(RST,cand,0); else K.playFollow(RST,cand,0);
+    while(!K.done(RST)){
+      const n=L.evalPolicy(o.roll,RST), i=n>1?L.argmax(o.roll.sc,n):0, p=K.pos[i];
+      if(RST.nPlays===0) K.playLead(RST,o.roll.buf,p); else K.playFollow(RST,o.roll.buf,p);
+    }
+    const sc=K.score(RST), team=seat&1, declTeam=RST.declarer&1, me=team===declTeam;
+    P.lastPts=me?200-sc.total:sc.total;
+    const defUp=sc.defendersWin?1+sc.ups:0, decUp=sc.defendersWin?0:sc.ups;
+    P.lastLv=(me?decUp:defUp)-(me?defUp:decUp);
+    return L.utility({total:sc.total,defendersWin:sc.defendersWin,ups:sc.ups},team,declTeam);
+  };
+  /* 猜牌办法 = 底子[-P β][-B β][-M m][-H h]:底子 base(均匀)/ np(+「没对子」)/ kw(+扣底几率比)/ npkw(两样);
+   *   -P 按别家出牌在打牌网络下的似然加权(指数 β),-B 按底牌在扣底网络下的似然加权(有 kw 时除掉 kw 的偏置),
+   *   -M 先抽 m 个世界(默认 4W),-H 只算出牌时手里 ≤ h 张的那些出牌(默认全算);
+   *   -L f 只给量尺子用:偷看,把 f 比例的没见过的牌钉到真实位置 */
+  P.parse=function(v){
+    const a=v.split('-'), base={base:{},np:{nopair:true},kw:{kodds:o.kodds},npkw:{nopair:true,kodds:o.kodds}}[a[0]];
+    if(!base) throw new Error('未知猜牌办法 '+v);
+    const r=Object.assign({},base);
+    if(r.kodds===undefined&&(a[0]==='kw'||a[0]==='npkw')) throw new Error('kw 要 kodds');
+    for(const x of a.slice(1)){ const k=x[0], val=+x.slice(1);
+      if(k==='P') r.P=val; else if(k==='B') r.B=val; else if(k==='L') r.leak=val; else if(k==='M') r.M=val; else if(k==='H') r.H=val; else throw new Error('未知后缀 '+x); }
+    if((r.P||r.B)&&!r.M) r.M=4*NW;
+    if(r.H===undefined) r.H=99;
+    return r;
+  };
+  P.choose=function(st,seat,cands,pins,opt,rs,stat,onWorld,noRoll){
+    WS.prep(st,seat,pins,opt.leak?Object.assign({},opt,{leakSeed:rs}):opt);
+    const wr=K.makeRng((rs*2654435761)>>>0), M=opt.M||NW;
+    while(WP.length<M) WP.push(K.newState());
+    for(let m=0;m<M;m++) WS.sample(st,wr,WP[m]);
+    if(opt.M){
+      let mx=-Infinity;
+      for(let m=0;m<M;m++){ let lw=0;
+        if(opt.P) lw+=opt.P*LK.play(WP[m],seat,opt.H);
+        if(opt.B&&WS.hasKit){ lw+=opt.B*LK.bury(WP[m]); if(WS.kw) for(let t=0;t<54;t++) for(let k=0;k<WP[m].kitty[t];k++) lw-=Math.log(WS.kw[t]); }
+        LW[m]=lw; if(lw>mx) mx=lw; }
+      let z=0, z2=0; for(let m=0;m<M;m++){ LW[m]=Math.exp(LW[m]-mx); z+=LW[m]; z2+=LW[m]*LW[m]; }
+      if(stat) stat.ess=(stat.ess||0)+z*z/z2/M;
+      MU.fill(0,0,M); const u0=wr()/NW; let c=0, m=0;
+      for(let k=0;k<NW;k++){ const x=(u0+k/NW)*z; while(m<M-1&&c+LW[m]<x){ c+=LW[m]; m++; } MU[m]++; }
+    } else MU.fill(1,0,M);
+    const idx=[], mu=[]; for(let m=0;m<M;m++) if(MU[m]){ idx.push(m); mu.push(MU[m]); }
+    const u=cands.map(()=>new Float64Array(idx.length));
+    let sm=0, sm2=0;
+    for(let i=0;i<idx.length;i++){
+      const W=WP[idx[i]]; sm+=mu[i]; sm2+=mu[i]*mu[i];
+      if(onWorld) onWorld(W,mu[i]);
+      if(noRoll) continue;
+      for(let c=0;c<cands.length;c++) u[c][i]=P.rollout(W,cands[c],seat,rs+idx[i]*17);
+    }
+    if(noRoll) return {b:0,gain:0};
+    const neff=sm*sm/sm2;
+    let b=0, gain=0;
+    for(let c=1;c<cands.length;c++){
+      let m=0; for(let i=0;i<idx.length;i++) m+=mu[i]*(u[c][i]-u[0][i]); m/=sm;
+      let v=0; for(let i=0;i<idx.length;i++){ const d=u[c][i]-u[0][i]-m; v+=mu[i]*d*d; } v/=sm;
+      const se=neff>1?Math.sqrt(v/(neff-1)):0;
+      if(m>1e-9&&m>Z*se&&m>gain){ b=c; gain=m; }
+    }
+    return {b,gain};
+  };
+  return P;
+}
+module.exports={create};
+
+};
+__defs["eg-search"]=function(module,exports,require){
+/* ai3/eg-search.js —— 收官搜索(PIMC)的一站式入口:测试版 nn 引擎(engines/build-nn.js 打包进浏览器)和验收尺子(test/ai-h2h.js 的 PNET …:eg=)共用。
+ *   const ES=require('./eg-search.js');
+ *   const S=ES.create({roll:<推演用 NetPolicy,独立实例>,kodds:<ai3/kitty-odds.json 的 odds>,mode:1|2});
+ *   在内核状态 st 上(轮到 st.cur)刚用 pol 选完一手(pol.choose 之后 pol.sc / pol.buf / K.pos 还有效;i = 选中的下标,n = pol.lastN):
+ *   const r=S.pick(st,pol,i,n,pins);   // null = 不搜(手里 > N 张 / 只有 1 个候选);否则 {ts:[牌种…],b,gain,ms}(b = 0 → 网络首选)
+ *   pins=ES.pinsOf({declLog,trump,declSeat,levels,dealerKnown})   // 亮主亮出的牌,按座位钉(4 × Uint8Array(54));见 pinsOf
+ * 档位(mode):1 = npkw(底牌按庄家扣法 + 「没对子」),2 = npkw-P0.1-H12(再按别家 ≤ 12 张时的出牌似然放软加权);
+ *   都是手里 ≤ 8 张、网络前 4 个候选、16 个世界、配对差 > 1 个标准误才改判(ai3/rl/eval-egsearch.js 量过的配置,数字见 docs/notes/ai-progress.md 12-15)。
+ * 随机数种子按局面算(seedOf:出牌记录 + 座位),同一局面同一结果 —— 浏览器和 Node 逐手可对账。
+ * 这里不引 ai3/rl/lib.js(它要 fs);L 垫片与它同口径:evalPolicy = pol.choose 的候选 / 特征 / 先验 / 前向,utility 同 EPS。 */
+'use strict';
+const K=require('./kernel.js');
+const EPS=0.008;                                     // = ai3/rl/lib.js EPS = 80fen-test.html AIP.egPointsEps
+const L={
+  evalPolicy(pol,st){ pol.choose(st); return pol.lastN; },
+  argmax(sc,n){ let b=0; for(let i=1;i<n;i++) if(sc[i]>sc[b]) b=i; return b; },
+  utility(sc,myTeam,declTeam){
+    const dw=sc.defendersWin, ups=sc.ups;
+    const gain=dw?(declTeam===myTeam?0:1+ups):(declTeam===myTeam?ups:0);
+    const lose=dw&&declTeam===myTeam?1:0;
+    const myPts=declTeam===myTeam?(200-sc.total):sc.total;
+    return gain-lose+EPS*myPts;
+  },
+};
+const SPEC={1:'npkw',2:'npkw-P0.1-H12'};
+const now=()=>typeof performance!=='undefined'?performance.now():Date.now();
+
+/* 局面 → 种子:出牌记录(座位、张数、牌种)+ 座位 + 庄家 + 主,FNV-1a */
+function seedOf(st,seat){
+  let h=2166136261;
+  const mix=x=>{ h^=x&255; h=Math.imul(h,16777619); };
+  mix(seat); mix(st.declarer); mix(st.ts); mix(st.tr);
+  for(let p=0;p<st.logLen;p++) mix(st.log[p]);
+  for(let t=0;t<54;t++) if(st.hand[seat*54+t]) mix(t*3+st.hand[seat*54+t]);
+  return (h>>>0)&0x7fffffff;
+}
+
+/* 亮主亮出的牌(口径同 ai3/bury-search.js pinsFromLog,declSeat 不排除):
+ *   级牌的点数 = dealerKnown ? 主的级数 : 亮牌者那队的级数(levels[座位 % 2]);
+ *   没给 levels 且不是 dealerKnown 时,只钉与庄家同队的(他们的级数 = 主的级数),另一队跳过 —— 宁可不钉,不钉错。
+ *   王:strength 3 = 小王对(52),4 = 大王对(53)。 */
+function pinsOf(o){
+  const pins=[0,1,2,3].map(()=>new Uint8Array(54));
+  const tr=o.trump, lv=o.levels, dk=!!o.dealerKnown;
+  for(const e of o.declLog||[]){
+    if(!e||e.seat==null||e.seat<0||e.seat>3) continue;
+    let t=-1, n=0;
+    if(e.suit===null||e.suit===undefined||e.suit==='X'){ if(e.strength>=4){ t=53; n=2; } else if(e.strength===3){ t=52; n=2; } }
+    else{
+      let rank;
+      if(dk) rank=tr.rank;
+      else if(lv&&lv.length===2) rank=lv[e.seat%2];
+      else if(o.declSeat!=null&&e.seat%2===o.declSeat%2) rank=tr.rank;
+      else continue;
+      const s='SHDC'.indexOf(e.suit); if(s<0||!(rank>=2&&rank<=14)) continue;
+      t=s*13+rank-2; n=e.strength>=2?2:1;
+    }
+    if(t>=0&&pins[e.seat][t]<n) pins[e.seat][t]=n;
+  }
+  return pins;
+}
+
+function create(o){
+  const mode=o.mode||1, N=o.N||8, KC=o.K||4;
+  if(!SPEC[mode]) throw new Error('eg-search: 未知档位 '+mode);
+  const PS=require('./eg-pimc.js').create({L,K,roll:o.roll,buryNet:null,W:o.W||16,z:o.z===undefined?1:o.z,kodds:o.kodds});
+  const OPT=PS.parse(SPEC[mode]);
+  const S={mode,PS,stat:{n:0,chg:0,ms:0,skip:0,ess:0}};
+  S.pick=function(st,pol,i,n,pins){
+    const seat=st.cur;
+    if(!(n>1)||st.hn[seat]>N) return null;
+    const sc=pol.sc;
+    const ord=[]; for(let j=0;j<n;j++) ord.push(j);
+    ord.sort((a,b)=>sc[b]-sc[a]||a-b);
+    if(ord[0]!==i&&sc[ord[0]]!==sc[i]){ S.stat.skip++; return null; }   // 首选不是 argmax(不该发生):不搜
+    if(ord[0]!==i){ const k=ord.indexOf(i); ord[k]=ord[0]; ord[0]=i; }   // 同分时以网络实际选的那手为首选
+    const cands=ord.slice(0,KC).map(j=>{ const p=K.pos[j], ln=pol.buf[p]; return pol.buf.slice(p,p+1+ln); });   // 先拷出来:推演会改 K.pos
+    const t0=now(), rs=seedOf(st,seat);
+    const r=PS.choose(st,seat,cands,pins,OPT,rs,S.stat);
+    const ms=now()-t0;
+    S.stat.n++; S.stat.ms+=ms; if(r.b) S.stat.chg++;
+    return {ts:Array.from(cands[r.b].subarray(1)),b:r.b,gain:r.gain,ms};
+  };
+  return S;
+}
+module.exports={create,pinsOf,seedOf,L,SPEC};
+
+};
 var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('view-state');
 var CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');
 
@@ -1653,10 +2052,12 @@ var CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('
 var NAME="nn-rl3";
 var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1},{"name":"eP.weight","shape":[1024,216],"offset":2544129,"n":221184}],"tau":1,"prior":1,"PD":216,"pscale":0.008};
 var META={"iter":807,"games":3300150};
+var EG_DEFAULT=1, KODDS={"J":0.0002,"L":0.0001,"N2":6.9847,"N3":5.86,"N4":4.5822,"N5":1.401,"N6":3.3296,"N7":2.3253,"N8":1.7111,"N9":1.2805,"NA":0.0009,"NJ":0.9509,"NK":0.3101,"NQ":0.834,"NT":0.664,"T2":0.0013,"T3":0.0004,"T4":0.0004,"T5":0.0004,"T6":0.0004,"T7":0.0004,"T8":0.0004,"T9":0.0004,"TA":0.0004,"TJ":0.0004,"TK":0.0004,"TQ":0.0004,"TT":0.0004};
 var TRI={"play":{"off":0,"len":11061252},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":11061252,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":13236236,"len":2220036},"total":15456272};
-var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
+var IN_WORKER=typeof document==='undefined'&&typeof importScripts==='function';   // 收官搜索的 Worker 也加载这个文件
+var SRC=IN_WORKER?null:(document.currentScript&&document.currentScript.src);   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
-var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}};
+var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{},eg:0,egChg:0,egMs:0,egMaxMs:0,egFail:0,egWorker:0,egLate:0,egWorkerErr:null};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
 function base(){ var b=window.__CUR_ENGINE; if(!b) throw new Error('nn 引擎:页面没有设置 window.__CUR_ENGINE'); return b; }
 function fallback(reason){
@@ -1682,7 +2083,7 @@ function netPick(pol,s,hand){
   if(!(L>=1)) throw new Error('网络没给出候选');
   var chosen=[]; for(var k=0;k<L;k++) chosen.push(pol.buf[p0+1+k]);
   var cards=cardsOf(hand,chosen);
-  if(!(n>1)) return {cards:cards,p:1,n:1,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
+  if(!(n>1)) return {cards:cards,p:1,n:1,i:i,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
   // 快照:候选的牌种(之后别的决策会覆盖 pol.buf / K.pos)和概率
   var ts=[], pr=new Float64Array(n), m=-Infinity, z=0;
   for(k=0;k<n;k++){ var q=K.pos[k], t=[]; for(var j=0;j<pol.buf[q];j++) t.push(pol.buf[q+1+j]); ts.push(t); if(pol.sc[k]>m) m=pol.sc[k]; }
@@ -1699,7 +2100,7 @@ function netPick(pol,s,hand){
     if(!map){ map={}; for(var k=0;k<n;k++){ var kk=typeKey(ts[k]); map[kk]=(map[kk]||0)+pr[k]; } }
     var v=map[typeKey(cs.map(VS.typeOf))]; return v===undefined?null:v;
   }
-  return {cards:cards,p:pr[i],n:n,top:top,probOf:probOf};
+  return {cards:cards,p:pr[i],n:n,i:i,top:top,probOf:probOf};
 }
 // 页面的 viewFor 把本墩已出的牌也放进了 history(同时又单独传 plays);rebuildFromView 要的是「不含本墩」的历史,
 // 否则本墩会被重放两遍。完整墩数的 history 长度是 4 的倍数,所以长度 % 4 === plays 张数就说明含本墩,剥掉。
@@ -1716,8 +2117,9 @@ function decide(view,plays,isLead,fb){
     var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
     if(r.skip){ fallback(r.skip); return fb(); }
     var x=netPick(P,st,view.hand);
+    x=egHook(view,plays,x);
     if(isLead) stat.lead++; else stat.follow++;
-    return {cards:x.cards,reason:'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
+    return {cards:x.cards,reason:x.eg?'策略网络 + 收官搜索':'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
   }catch(e){
     fallback('异常:'+(e&&e.message||e)); return fb();
   }finally{ stat.ms+=now()-t0; }
@@ -1809,14 +2211,129 @@ function aiDiscard(hand,trump,opt){
   }finally{ stat.buryMs+=now()-t0; }
 }
 
+// ---- 收官搜索(v0.8.8,ai3/eg-search.js):decide() 在 netPick 之后调 egHook;st / P / K.pos 仍是刚才那次选牌的 ----
+// 不卡界面:页面排 AI 出牌时先调 prepare(view, plays),在 Web Worker 里(同一个文件、同一份出牌网络、同一个随机数种子)算好,
+// 定时器到点后页面等它算完再调 aiChoose…,egHook 直接用缓存。Worker 起不来(file:// 等)→ 在 aiChoose… 里同步算。
+// prepare 发出去还没回来就被问(页面等超时)→ 这一手不搜,用网络首选(不在主线程上再算一遍)。
+var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[];
+var wk=null, wkReady=false, wkSeq=0, wkPend={};
+function egSearch(mode){ if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode}); return egObj[mode]; }
+function egPinsOf(view){
+  return EGS.pinsOf({declLog:view.declLog||(view.decl?[view.decl]:[]),trump:view.trump,declSeat:view.declSeat,
+    levels:view.levels,dealerKnown:view.dealerKnown});
+}
+function egKey(view,plays){
+  var h=(view.history||[]).concat(plays||[]), a=[egMode,view.seat,view.declSeat,view.hand.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(',')];
+  for(var k=0;k<h.length;k++) a.push(h[k].seat+':'+h[k].cards.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(','));
+  return a.join('|');
+}
+// 主线程 / Worker 共用:从 view 重建、网络选、搜索 → {ts,b,gain,ms} 或 null(不搜)
+function egCompute(view,plays,mode){
+  var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
+  if(r.skip) return null;
+  var i=P.choose(st), n=P.lastN;
+  if(!(n>1)||view.hand.length>8) return null;
+  return egSearch(mode).pick(st,P,i,n,egPinsOf(view));
+}
+function egPut(key,ent){ egCache[key]=ent; egKeys.push(key); while(egKeys.length>24) delete egCache[egKeys.shift()]; }
+function egHook(view,plays,x){
+  if(!egMode||!PR||!(x.n>1)||view.hand.length>8) return x;
+  try{
+    var key=egKey(view,plays), c=egCache[key], r;
+    if(c){
+      if(!c.done){ stat.egLate++; return x; }
+      if(c.err) throw new Error('Worker:'+c.err);
+      r=c.r; if(r) stat.egWorker++;
+    }else r=egSearch(egMode).pick(st,P,x.i,x.n,egPinsOf(view));
+    if(!r) return x;
+    stat.eg++; stat.egMs+=r.ms; if(r.ms>stat.egMaxMs) stat.egMaxMs=r.ms;
+    if(r.b===0) return x;
+    stat.egChg++;
+    var cards=cardsOf(view.hand,r.ts), p=x.probOf(cards), kc=typeKey(r.ts), top=[{cards:cards,p:p}];
+    if(p==null) throw new Error('搜索给的牌不在候选里');
+    for(var k=0;k<x.top.length&&top.length<4;k++) if(typeKey(x.top[k].cards.map(VS.typeOf))!==kc) top.push(x.top[k]);
+    return {cards:cards,p:p,n:x.n,top:top,probOf:x.probOf,i:x.i,eg:1};
+  }catch(e){
+    stat.egFail++;
+    if(!warned['eg']){ warned['eg']=1; console.warn('[nn 引擎] 收官搜索出错,用网络首选:'+(e&&e.message||e)); }
+    return x;
+  }
+}
+function slimCards(cs){ return (cs||[]).map(function(c){ return {suit:c.suit,rank:c.rank}; }); }
+function slimView(v){
+  return {seat:v.seat,declSeat:v.declSeat,trump:{suit:v.trump.suit,rank:v.trump.rank},hand:slimCards(v.hand),
+    history:(v.history||[]).map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),
+    buriedKnown:slimCards(v.buriedKnown),decl:v.decl?{seat:v.decl.seat,suit:v.decl.suit,strength:v.decl.strength}:null,
+    declLog:v.declLog?v.declLog.map(function(d){ return {seat:d.seat,suit:d.suit,strength:d.strength}; }):null,
+    levels:v.levels?v.levels.slice():null,dealerKnown:v.dealerKnown};
+}
+function wkFail(msg){
+  stat.egWorkerErr=String(msg); wk=null; wkReady=false;
+  for(var id in wkPend) wkPend[id]({r:null,err:'Worker 停了'});
+  wkPend={};
+  if(!warned['wk']){ warned['wk']=1; console.warn('[nn 引擎] 收官搜索的 Worker 用不了,改在主线程算:'+msg); }
+}
+function startWorker(ab){
+  if(typeof Worker==='undefined'||!SRC||/^file:/.test(SRC)) return;
+  try{
+    wk=new Worker(SRC);
+    wk.onmessage=function(ev){ var m=ev.data;
+      if(m.t==='ready'){ wkReady=true; return; }
+      if(m.t==='err'){ wkFail('初始化:'+m.msg); return; }
+      if(m.t==='res'){ var f=wkPend[m.id]; if(f){ delete wkPend[m.id]; f(m); } } };
+    wk.onerror=function(e){ if(e&&e.preventDefault) e.preventDefault(); wkFail(e&&e.message||'出错'); };
+    var cp=ab.slice(TRI.play.off,TRI.play.off+TRI.play.len);
+    wk.postMessage({t:'init',ab:cp},[cp]);
+  }catch(e){ wkFail(e&&e.message||e); }
+}
+// 页面排 AI 出牌时调:要搜的局面在 Worker 里先算,返回 Promise(算完 resolve);不需要 / 没有 Worker → null
+function prepare(view,plays){
+  plays=plays||[];
+  try{
+    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>8) return null;
+    var key=egKey(view,plays), c=egCache[key];
+    if(c) return c.done?null:c.pending;
+    var id=++wkSeq, ent={done:false};
+    ent.pending=new Promise(function(res){ wkPend[id]=function(m){ ent.done=true; ent.r=m.r; ent.err=m.err; ent.pending=null; res(); }; });
+    egPut(key,ent);
+    wk.postMessage({t:'search',id:id,view:slimView(view),plays:plays.map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),mode:egMode});
+    return ent.pending;
+  }catch(e){
+    if(!warned['prep']){ warned['prep']=1; console.warn('[nn 引擎] prepare 出错:'+(e&&e.message||e)); }
+    return null;
+  }
+}
+// Worker 里:收权重、建网络,按请求算
+function workerMain(){
+  self.onmessage=function(ev){
+    var m=ev.data;
+    if(m.t==='init'){
+      try{
+        P=new NetPolicy(new Net(MAN,new Float32Array(m.ab)),K.makeRng(1));
+        EGS=__req('eg-search'); PR=new NetPolicy(P.net,K.makeRng(1));
+        self.postMessage({t:'ready'});
+      }catch(e){ self.postMessage({t:'err',msg:String(e&&e.message||e)}); }
+      return;
+    }
+    if(m.t==='search'){
+      var r=null, err=null;
+      try{ r=egCompute(m.view,m.plays,m.mode); }catch(e){ err=String(e&&e.message||e); }
+      self.postMessage({t:'res',id:m.id,r:r,err:err});
+    }
+  };
+}
+
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
   aiDiscard:aiDiscard,
   declPre:declPre,
+  get eg(){ return egMode; }, set eg(v){ egMode=+v||0; },
+  prepare:prepare,
   get AIP(){ return base().AIP; },
   stat:stat};
 
+if(IN_WORKER){ workerMain(); return; }
 var waits=(window.__ENGINE_WAIT=window.__ENGINE_WAIT||{});
 var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   if(!r.ok) throw new Error('权重请求失败 '+(r.status||''));
@@ -1827,6 +2344,8 @@ var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   stat.policy=P.stat; PC=new NetPolicy(P.net,K.makeRng(1));
   hintMargin=TRI.bid.man.marginSrc==='hints';
   bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
+  EGS=__req('eg-search'); PR=new NetPolicy(P.net,K.makeRng(1));
+  startWorker(ab);
   buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));
   (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;
 });

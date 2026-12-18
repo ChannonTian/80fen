@@ -3,6 +3,7 @@
  *   PNET=<权重目录>[:agree][:early](或逗号分隔的 flag)
  *   被测方的打牌阶段由 ai3 策略网络 argmax 决定;亮主 / 埋底仍用引擎;
  *   early = 手里 > 12 张用网络、≤ 12 张交还引擎(带收官搜索);agree 在尺子里被忽略(只有 ai-h2h 统计一致率)。
+ *   eg=1|2 = 网络的收官搜索(ai3/eg-search.js,与测试版 nn 引擎同一份;手里 ≤ 8 张时搜),开打前 hook.setPins(ES.pinsOf(…)) 给亮主钉牌。
  * 不设 PNET 时 create() 返回 null,尺子里一切照旧。
  *
  * 用法(整局类尺子:ai-pool / records-seat-swap):
@@ -20,8 +21,12 @@ function create(spec){
   if(!spec) return null;
   const [dir,flag]=spec.split(':'), fl=(flag||'').split(',');
   const st=KERN.newState(), P=new NetPolicy(Net.load(dir),KERN.makeRng(1)), KBUF=new Uint8Array(64);
+  const fg=fl.find(f=>/^eg=\d$/.test(f)), ES=fg?require('./eg-search.js'):null;
+  const egs=ES?ES.create({roll:new NetPolicy(P.net,KERN.makeRng(1)),mode:+fg.slice(3),
+    kodds:JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'kitty-odds.json'),'utf8')).odds}):null;
   const hook={
-    dir, early:fl.includes('early'), P, st, nnet:0, nsync:0, nskip:0, skips:{},
+    dir, early:fl.includes('early'), P, st, nnet:0, nsync:0, nskip:0, skips:{}, egs, pins:null,
+    setPins(p){ hook.pins=p; },
     begin(hands,buried,trump,declSeat){
       KERN.reset(st,hands.map(h=>h.map(typeOf)),buried.map(typeOf),tsOf(trump),trump.rank,declSeat);
     },
@@ -29,7 +34,9 @@ function create(spec){
     /* 网络在当前内核状态上选一手,映射成 hand 里的牌对象 */
     pick(hand){
       const i=P.choose(st), p=KERN.pos[i], L=P.buf[p], used=new Set(), out=[];
-      for(let k=0;k<L;k++){ const t=P.buf[p+1+k], c=hand.find(x=>typeOf(x)===t&&!used.has(x)); used.add(c); out.push(c); }
+      let ts=[]; for(let k=0;k<L;k++) ts.push(P.buf[p+1+k]);
+      if(egs){ const r=egs.pick(st,P,i,P.lastN,hook.pins); if(r) ts=r.ts; }
+      for(const t of ts){ const c=hand.find(x=>typeOf(x)===t&&!used.has(x)); used.add(c); out.push(c); }
       hook.nnet++; return out;
     },
     sync(cards,isLead){

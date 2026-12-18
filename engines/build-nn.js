@@ -22,10 +22,15 @@
  *     p(选中那手的概率)、n(候选数)、top(前 4 手 [{cards,p}],选中的在最前)、probOf(cards)(任意一手的概率;不在候选里 → null)。
  *   · coachEval(view, plays)(v0.8.4,教练用):在「你」的座位上问网络会出哪手,结果同上;单独一份策略对象和内核状态,
  *     不动牌桌决策的随机数、不记 stat.lead / follow / fallback(另记 stat.coach / coachSkip / coachMs);重建不了或异常返回 null。
+ *   · 收官搜索(v0.8.8,三件套才有):手里 ≤ 8 张、候选 > 1 时,网络前 4 个候选在 16 个按公开信息抽的世界上用同一份出牌网络推演到底,
+ *     配对差 > 1 个标准误才改判(ai3/eg-search.js,与验收尺子 test/ai-h2h.js PNET …:eg= 同一份代码,随机数按局面定 → 逐手可对账)。
+ *     engine.eg = 档位:0 关(= v0.8.7 行为),1 = npkw(底牌按庄家扣法 + 「没对子」),2 = 再按别家出牌似然加权;默认 EG_DEFAULT。
+ *     亮主钉牌要 view.declLog(没有就用 view.decl)和 view.levels / view.dealerKnown(没有就只钉与庄家同队的)。教练 coachEval 不搜。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const ROOT=path.join(__dirname,'..'), AI3=path.join(ROOT,'ai3');
+const EG_DEFAULT=+(process.env.EG_DEFAULT||1);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为)
 
 /* 三件套模式多出来的适配层(原样塞进生成物)。ES5 写法,不含反引号 / 美元花括号。 */
 const TRIPLE_CODE=String.raw`
@@ -93,12 +98,126 @@ function aiDiscard(hand,trump,opt){
     if(!warned['b']){ warned['b']=1; console.warn('[nn 引擎] 扣底交还内置引擎:'+(e&&e.message||e)); }
     return base().aiDiscard(hand,trump,opt);
   }finally{ stat.buryMs+=now()-t0; }
+}
+
+// ---- 收官搜索(v0.8.8,ai3/eg-search.js):decide() 在 netPick 之后调 egHook;st / P / K.pos 仍是刚才那次选牌的 ----
+// 不卡界面:页面排 AI 出牌时先调 prepare(view, plays),在 Web Worker 里(同一个文件、同一份出牌网络、同一个随机数种子)算好,
+// 定时器到点后页面等它算完再调 aiChoose…,egHook 直接用缓存。Worker 起不来(file:// 等)→ 在 aiChoose… 里同步算。
+// prepare 发出去还没回来就被问(页面等超时)→ 这一手不搜,用网络首选(不在主线程上再算一遍)。
+var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[];
+var wk=null, wkReady=false, wkSeq=0, wkPend={};
+function egSearch(mode){ if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode}); return egObj[mode]; }
+function egPinsOf(view){
+  return EGS.pinsOf({declLog:view.declLog||(view.decl?[view.decl]:[]),trump:view.trump,declSeat:view.declSeat,
+    levels:view.levels,dealerKnown:view.dealerKnown});
+}
+function egKey(view,plays){
+  var h=(view.history||[]).concat(plays||[]), a=[egMode,view.seat,view.declSeat,view.hand.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(',')];
+  for(var k=0;k<h.length;k++) a.push(h[k].seat+':'+h[k].cards.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(','));
+  return a.join('|');
+}
+// 主线程 / Worker 共用:从 view 重建、网络选、搜索 → {ts,b,gain,ms} 或 null(不搜)
+function egCompute(view,plays,mode){
+  var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
+  if(r.skip) return null;
+  var i=P.choose(st), n=P.lastN;
+  if(!(n>1)||view.hand.length>8) return null;
+  return egSearch(mode).pick(st,P,i,n,egPinsOf(view));
+}
+function egPut(key,ent){ egCache[key]=ent; egKeys.push(key); while(egKeys.length>24) delete egCache[egKeys.shift()]; }
+function egHook(view,plays,x){
+  if(!egMode||!PR||!(x.n>1)||view.hand.length>8) return x;
+  try{
+    var key=egKey(view,plays), c=egCache[key], r;
+    if(c){
+      if(!c.done){ stat.egLate++; return x; }
+      if(c.err) throw new Error('Worker:'+c.err);
+      r=c.r; if(r) stat.egWorker++;
+    }else r=egSearch(egMode).pick(st,P,x.i,x.n,egPinsOf(view));
+    if(!r) return x;
+    stat.eg++; stat.egMs+=r.ms; if(r.ms>stat.egMaxMs) stat.egMaxMs=r.ms;
+    if(r.b===0) return x;
+    stat.egChg++;
+    var cards=cardsOf(view.hand,r.ts), p=x.probOf(cards), kc=typeKey(r.ts), top=[{cards:cards,p:p}];
+    if(p==null) throw new Error('搜索给的牌不在候选里');
+    for(var k=0;k<x.top.length&&top.length<4;k++) if(typeKey(x.top[k].cards.map(VS.typeOf))!==kc) top.push(x.top[k]);
+    return {cards:cards,p:p,n:x.n,top:top,probOf:x.probOf,i:x.i,eg:1};
+  }catch(e){
+    stat.egFail++;
+    if(!warned['eg']){ warned['eg']=1; console.warn('[nn 引擎] 收官搜索出错,用网络首选:'+(e&&e.message||e)); }
+    return x;
+  }
+}
+function slimCards(cs){ return (cs||[]).map(function(c){ return {suit:c.suit,rank:c.rank}; }); }
+function slimView(v){
+  return {seat:v.seat,declSeat:v.declSeat,trump:{suit:v.trump.suit,rank:v.trump.rank},hand:slimCards(v.hand),
+    history:(v.history||[]).map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),
+    buriedKnown:slimCards(v.buriedKnown),decl:v.decl?{seat:v.decl.seat,suit:v.decl.suit,strength:v.decl.strength}:null,
+    declLog:v.declLog?v.declLog.map(function(d){ return {seat:d.seat,suit:d.suit,strength:d.strength}; }):null,
+    levels:v.levels?v.levels.slice():null,dealerKnown:v.dealerKnown};
+}
+function wkFail(msg){
+  stat.egWorkerErr=String(msg); wk=null; wkReady=false;
+  for(var id in wkPend) wkPend[id]({r:null,err:'Worker 停了'});
+  wkPend={};
+  if(!warned['wk']){ warned['wk']=1; console.warn('[nn 引擎] 收官搜索的 Worker 用不了,改在主线程算:'+msg); }
+}
+function startWorker(ab){
+  if(typeof Worker==='undefined'||!SRC||/^file:/.test(SRC)) return;
+  try{
+    wk=new Worker(SRC);
+    wk.onmessage=function(ev){ var m=ev.data;
+      if(m.t==='ready'){ wkReady=true; return; }
+      if(m.t==='err'){ wkFail('初始化:'+m.msg); return; }
+      if(m.t==='res'){ var f=wkPend[m.id]; if(f){ delete wkPend[m.id]; f(m); } } };
+    wk.onerror=function(e){ if(e&&e.preventDefault) e.preventDefault(); wkFail(e&&e.message||'出错'); };
+    var cp=ab.slice(TRI.play.off,TRI.play.off+TRI.play.len);
+    wk.postMessage({t:'init',ab:cp},[cp]);
+  }catch(e){ wkFail(e&&e.message||e); }
+}
+// 页面排 AI 出牌时调:要搜的局面在 Worker 里先算,返回 Promise(算完 resolve);不需要 / 没有 Worker → null
+function prepare(view,plays){
+  plays=plays||[];
+  try{
+    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>8) return null;
+    var key=egKey(view,plays), c=egCache[key];
+    if(c) return c.done?null:c.pending;
+    var id=++wkSeq, ent={done:false};
+    ent.pending=new Promise(function(res){ wkPend[id]=function(m){ ent.done=true; ent.r=m.r; ent.err=m.err; ent.pending=null; res(); }; });
+    egPut(key,ent);
+    wk.postMessage({t:'search',id:id,view:slimView(view),plays:plays.map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),mode:egMode});
+    return ent.pending;
+  }catch(e){
+    if(!warned['prep']){ warned['prep']=1; console.warn('[nn 引擎] prepare 出错:'+(e&&e.message||e)); }
+    return null;
+  }
+}
+// Worker 里:收权重、建网络,按请求算
+function workerMain(){
+  self.onmessage=function(ev){
+    var m=ev.data;
+    if(m.t==='init'){
+      try{
+        P=new NetPolicy(new Net(MAN,new Float32Array(m.ab)),K.makeRng(1));
+        EGS=__req('eg-search'); PR=new NetPolicy(P.net,K.makeRng(1));
+        self.postMessage({t:'ready'});
+      }catch(e){ self.postMessage({t:'err',msg:String(e&&e.message||e)}); }
+      return;
+    }
+    if(m.t==='search'){
+      var r=null, err=null;
+      try{ r=egCompute(m.view,m.plays,m.mode); }catch(e){ err=String(e&&e.message||e); }
+      self.postMessage({t:'res',id:m.id,r:r,err:err});
+    }
+  };
 }`;
 const LOAD3=String.raw`  if(ab.byteLength!==TRI.total) throw new Error('权重长度 '+ab.byteLength+' ≠ '+TRI.total);
   P=new NetPolicy(new Net(MAN,new Float32Array(ab,TRI.play.off,TRI.play.len>>2)),K.makeRng(1));
   stat.policy=P.stat; PC=new NetPolicy(P.net,K.makeRng(1));
   hintMargin=TRI.bid.man.marginSrc==='hints';
   bidPol=new BidPolicy(new CandNet(TRI.bid.man,new Float32Array(ab,TRI.bid.off,TRI.bid.len>>2)),K.makeRng(1),EB);
+  EGS=__req('eg-search'); PR=new NetPolicy(P.net,K.makeRng(1));
+  startWorker(ab);
   buryPol=new BuryPolicy(new CandNet(TRI.bury.man,new Float32Array(ab,TRI.bury.off,TRI.bury.len>>2)),K.makeRng(1));
 `;
 
@@ -124,7 +243,7 @@ function build(netDir,name){
   }else{
     ({man,w}=readNet(dir));
   }
-  const mods=['kernel','feat','prior','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy']:[]).map(m=>{
+  const mods=['kernel','feat','prior','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy','eg-worlds','eg-lik','eg-pimc','eg-search']:[]).map(m=>{
     const src=fs.readFileSync(path.join(AI3,m+'.js'),'utf8');
     return `__defs[${JSON.stringify(m)}]=function(module,exports,require){\n${src}\n};`;
   }).join('\n');
@@ -137,8 +256,9 @@ function build(netDir,name){
   const T3=triple;   // 三件套才有的几段(单网络模式下全是空串)
   const hdr3=T3?`(出牌 + 亮主 + 扣底三个网络,${(TRI.total/1048576).toFixed(1)} MB)`:'';
   const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`:'';
-  const man3=T3?`\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};`:'';
-  const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{}`:'';
+  const kodds=T3?JSON.parse(fs.readFileSync(path.join(AI3,'kitty-odds.json'),'utf8')).odds:null;
+  const man3=T3?`\nvar EG_DEFAULT=${EG_DEFAULT}, KODDS=${JSON.stringify(kodds)};\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};`:'';
+  const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{},eg:0,egChg:0,egMs:0,egMaxMs:0,egFail:0,egWorker:0,egLate:0,egWorkerErr:null`:'';
   const out=`/* 80分 策略网络引擎 ${name}(权重 ${path.relative(ROOT,dir)},迭代 ${meta.iter},自对弈 ${meta.games} 局)${hdr3}。
  * 由 engines/build-nn.js 生成,不要手改。权重在同目录 ${name}.f32,首次加载约 ${(w.length/1048576).toFixed(0)} MB。 */
 (function(){
@@ -159,7 +279,8 @@ var K=__req('kernel'), Net=__req('net'), NetPolicy=__req('policy'), VS=__req('vi
 var NAME=${N};
 var MAN=${JSON.stringify(man)};
 var META=${JSON.stringify(meta)};${man3}
-var SRC=document.currentScript&&document.currentScript.src;   // 必须同步取:异步回调里 currentScript 已是 null
+var IN_WORKER=typeof document==='undefined'&&typeof importScripts==='function';   // 收官搜索的 Worker 也加载这个文件
+var SRC=IN_WORKER?null:(document.currentScript&&document.currentScript.src);   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
 var stat={lead:0,follow:0,fallback:0,skips:{},ms:0,policy:null,meta:META,coach:0,coachSkip:0,coachMs:0${stat3}};
 function now(){ return typeof performance!=='undefined'?performance.now():Date.now(); }
@@ -187,7 +308,7 @@ function netPick(pol,s,hand){
   if(!(L>=1)) throw new Error('网络没给出候选');
   var chosen=[]; for(var k=0;k<L;k++) chosen.push(pol.buf[p0+1+k]);
   var cards=cardsOf(hand,chosen);
-  if(!(n>1)) return {cards:cards,p:1,n:1,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
+  if(!(n>1)) return {cards:cards,p:1,n:1,i:i,top:[{cards:cards,p:1}],probOf:function(cs){ return typeKey(cs.map(VS.typeOf))===typeKey(chosen)?1:null; }};
   // 快照:候选的牌种(之后别的决策会覆盖 pol.buf / K.pos)和概率
   var ts=[], pr=new Float64Array(n), m=-Infinity, z=0;
   for(k=0;k<n;k++){ var q=K.pos[k], t=[]; for(var j=0;j<pol.buf[q];j++) t.push(pol.buf[q+1+j]); ts.push(t); if(pol.sc[k]>m) m=pol.sc[k]; }
@@ -204,7 +325,7 @@ function netPick(pol,s,hand){
     if(!map){ map={}; for(var k=0;k<n;k++){ var kk=typeKey(ts[k]); map[kk]=(map[kk]||0)+pr[k]; } }
     var v=map[typeKey(cs.map(VS.typeOf))]; return v===undefined?null:v;
   }
-  return {cards:cards,p:pr[i],n:n,top:top,probOf:probOf};
+  return {cards:cards,p:pr[i],n:n,i:i,top:top,probOf:probOf};
 }
 // 页面的 viewFor 把本墩已出的牌也放进了 history(同时又单独传 plays);rebuildFromView 要的是「不含本墩」的历史,
 // 否则本墩会被重放两遍。完整墩数的 history 长度是 4 的倍数,所以长度 % 4 === plays 张数就说明含本墩,剥掉。
@@ -220,9 +341,9 @@ function decide(view,plays,isLead,fb){
   try{
     var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
     if(r.skip){ fallback(r.skip); return fb(); }
-    var x=netPick(P,st,view.hand);
+    var x=netPick(P,st,view.hand);${T3?'\n    x=egHook(view,plays,x);':''}
     if(isLead) stat.lead++; else stat.follow++;
-    return {cards:x.cards,reason:'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
+    return {cards:x.cards,reason:x.eg?'策略网络 + 收官搜索':'策略网络',p:x.p,n:x.n,top:x.top,probOf:x.probOf};
   }catch(e){
     fallback('异常:'+(e&&e.message||e)); return fb();
   }finally{ stat.ms+=now()-t0; }
@@ -252,10 +373,11 @@ function coachEval(view,plays){
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
-  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,':''}
+  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,\n  get eg(){ return egMode; }, set eg(v){ egMode=+v||0; },\n  prepare:prepare,':''}
   get AIP(){ return base().AIP; },
   stat:stat};
 
+if(IN_WORKER){ ${T3?'workerMain(); ':''}return; }
 var waits=(window.__ENGINE_WAIT=window.__ENGINE_WAIT||{});
 var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   if(!r.ok) throw new Error('权重请求失败 '+(r.status||''));
