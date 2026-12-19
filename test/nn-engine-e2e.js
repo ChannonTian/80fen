@@ -8,8 +8,10 @@
  *   牌谱的 engines 记成 nn-rl3、亮主网络真前向 bidNet > 0、扣底网络 bury > 0(托管四家都是 AI,总有网络扣底)、
  *   亮主 / 扣底 / 出牌的降级都是 0、没有 pageerror / console 报错、每局都走到结算。
  *   v0.8.8 起还查收官搜索:默认档位开着、Worker 起来了(egWorkerErr 为空)、有搜索结果来自 Worker、搜索出错 0。
+ *   v0.8.9 起默认档 3(读牌网络猜牌):读牌权重载入(bel)、没有 belErr、没有一手退回 1 档(egBelMiss 0)。
  *   (页面计时器压缩 8 倍,等 Worker 的上限 6 秒也跟着变成 0.75 秒,机器忙时有几手等不到 → egLate,只打印不判失败。)
  * 用例 2:把 nn-rl3.f32 的请求掐掉 → 应当弹「加载失败」提示、各座位的亮主 / 扣底 / 出牌都按内置引擎照常打完一局、没有 pageerror。
+ * 用例 2b:只掐掉 nn-rl3-bel.f32 → 引擎照常注册、收官搜索退回 1 档照样搜(belErr 有值、egBelMiss > 0、出错 0)、打完一局没有 pageerror。
  * 用例 3:三家 AI 手选历史版本 v0.7.67(engines/v0.7.67.js)→ 模块加载上、牌谱 engines 记成 v0.7.67、打完一局没报错。
  * 为什么起本地 http 服务:权重靠 fetch 取,file:// 下不行。
  * 牌谱绝不能传到收集表(10-25~10-31 测试局混进过真人数据),所以到 script.google.com 的请求一律掐掉。
@@ -42,13 +44,14 @@ function serve(){
   });
 }
 
-async function open(browser,base,w,h,opt,blockWeights,engVer){
+async function open(browser,base,w,h,opt,blockWeights,engVer,blockBel){
   const ctx=await browser.newContext({viewport:{width:w,height:h},...opt});
   await ctx.route('https://script.google.com/**',q=>q.abort());          // 牌谱上传:必须掐掉
   if(blockWeights) await ctx.route('**/engines/'+ENG+'.f32',q=>q.abort());
+  if(blockBel) await ctx.route('**/engines/'+ENG+'-bel.f32',q=>q.abort());
   const p=await ctx.newPage(), errors=[], consoleErrs=[];
   p.on('pageerror',e=>errors.push(e.message));
-  p.on('console',m=>{ if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl3\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
+  p.on('console',m=>{ if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl3\.f32/.test(m.location().url||''))&&!(blockBel&&/nn-rl3-bel\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
   p.on('response',r=>{ if(r.status()>=400) errors.push('请求失败 '+r.status()+' '+r.url().replace(base,'')); });
   p.on('dialog',d=>d.accept());
   await p.addInitScript(([key,ev])=>{
@@ -101,7 +104,7 @@ const ok=(c,msg)=>{ console.log((c?'  通过 ':'  失败 ')+msg); if(!c) fails.p
         const t0=Date.now(); const done=await playRounds(p,ROUNDS);
         const st=await p.evaluate(e=>{const s=window.__ENGINES[e].stat; return {lead:s.lead,follow:s.follow,fallback:s.fallback,skips:s.skips,ms:s.ms,over:s.policy.over,trunc:s.policy.trunc,
           bid:s.bid,bidNet:s.bidNet,bidMs:s.bidMs,bury:s.bury,buryMs:s.buryMs,buryFallback:s.buryFallback,openFallback:s.openFallback,openSkips:s.openSkips,
-          egMode:window.__ENGINES[e].eg,eg:s.eg,egChg:s.egChg,egMs:s.egMs,egMaxMs:s.egMaxMs,egFail:s.egFail,egWorker:s.egWorker,egLate:s.egLate,egWorkerErr:s.egWorkerErr};},ENG);
+          egMode:window.__ENGINES[e].eg,eg:s.eg,egChg:s.egChg,egMs:s.egMs,egMaxMs:s.egMaxMs,egFail:s.egFail,egWorker:s.egWorker,egLate:s.egLate,egWorkerErr:s.egWorkerErr,bel:s.bel,belErr:s.belErr,egBelMiss:s.egBelMiss};},ENG);
         ok(done.length===ROUNDS&&done.every(Boolean),`${ROUNDS} 局都走到结算页(${((Date.now()-t0)/1000).toFixed(0)}s)`);
         ok(st.lead+st.follow>0,`nn 决策 ${st.lead+st.follow}(领出 ${st.lead} / 跟牌 ${st.follow})`);
         ok(st.fallback===0,`出牌降级交还现引擎 ${st.fallback} ${JSON.stringify(st.skips)}`);
@@ -111,6 +114,7 @@ const ok=(c,msg)=>{ console.log((c?'  通过 ':'  失败 ')+msg); if(!c) fails.p
         ok(st.buryFallback===0,`扣底降级 buryFallback ${st.buryFallback}`);
         ok(st.egMode>=1&&st.egWorkerErr==null&&st.egWorker>0&&st.egFail===0,
           `收官搜索 档 ${st.egMode}:Worker ${st.egWorkerErr==null?'正常':'失败 '+st.egWorkerErr},搜 ${st.eg} 步(来自 Worker ${st.egWorker}),改判 ${st.egChg},出错 ${st.egFail},等不到 ${st.egLate};平均 ${(st.egMs/Math.max(1,st.eg)).toFixed(0)} ms/步,最长 ${st.egMaxMs.toFixed(0)} ms`);
+        ok(st.egMode===3&&st.bel&&st.belErr==null&&st.egBelMiss===0,`读牌网络:档 ${st.egMode},载入 ${st.bel},出错 ${st.belErr},退回 1 档 ${st.egBelMiss} 手`);
         const recEng=await p.evaluate(()=>window.__G().engines);
         ok(JSON.stringify(recEng)===JSON.stringify([ENG,ENG,ENG,ENG]),`牌谱 engines 记成 ${JSON.stringify(recEng)}`);
         console.log(`  浏览器内 declPre ${(st.bidMs/Math.max(1,st.bid)).toFixed(3)} ms/次(${st.bid} 次,真前向 ${st.bidNet}),aiDiscard ${(st.buryMs/Math.max(1,st.bury)).toFixed(2)} ms/次(${st.bury} 次)`);
@@ -134,6 +138,18 @@ const ok=(c,msg)=>{ console.log((c?'  通过 ':'  失败 ')+msg); if(!c) fails.p
       ok(!await p.evaluate(e=>!!(window.__ENGINES&&window.__ENGINES[e]),ENG),'打完之后引擎仍没有注册(没有半吊子的网络)');
       ok(!errors.length,'没有 pageerror'+(errors.length?':'+errors.slice(0,3).join(' | '):''));
       ok(!consoleErrs.length,'没有(权重请求之外的)console 报错'+(consoleErrs.length?':'+consoleErrs.slice(0,3).join(' | '):''));
+      await ctx.close();
+    }
+    console.log(`\n用例 2b [desktop] 只掐掉 ${ENG}-bel.f32:引擎照常,收官搜索退回 1 档`);
+    {
+      const {ctx,p,errors,consoleErrs}=await open(browser,base,1280,800,{},false,null,true);
+      await p.waitForFunction(e=>!!(window.__ENGINES&&window.__ENGINES[e]),ENG,{timeout:60000}).catch(()=>{});
+      const done=await playRounds(p,1);
+      const st=await p.evaluate(e=>{const x=window.__ENGINES[e]; return x&&{mode:x.eg,bel:x.stat.bel,belErr:x.stat.belErr,miss:x.stat.egBelMiss,eg:x.stat.eg,fail:x.stat.egFail,wk:x.stat.egWorkerErr,fb:x.stat.fallback};},ENG);
+      ok(done.length===1&&done[0],'打完一局到结算页');
+      ok(!!st&&!st.bel&&!!st.belErr&&st.miss>0&&st.eg>0&&st.fail===0&&st.wk==null&&st.fb===0,'退回 1 档照样搜:'+JSON.stringify(st));
+      ok(!errors.length,'没有 pageerror'+(errors.length?':'+errors.slice(0,3).join(' | '):''));
+      ok(!consoleErrs.length,'没有(读牌权重请求之外的)console 报错'+(consoleErrs.length?':'+consoleErrs.slice(0,3).join(' | '):''));
       await ctx.close();
     }
     console.log(`\n用例 3 [desktop] 三家 AI 手选 v0.7.67(历史版本模块),托管打一局`);

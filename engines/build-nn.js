@@ -34,7 +34,7 @@
 'use strict';
 const fs=require('fs'), path=require('path');
 const ROOT=path.join(__dirname,'..'), AI3=path.join(ROOT,'ai3');
-const EG_DEFAULT=+(process.env.EG_DEFAULT||1);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为)
+const EG_DEFAULT=+(process.env.EG_DEFAULT||3);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为,1 = v0.8.8,3 = v0.8.9 起;没打包读牌网络时 3 / 4 改成 1)
 const BEL_SRC=process.env.BEL===undefined?path.join(AI3,'out/bel/bel-v1.json'):(process.env.BEL==='0'?null:path.resolve(ROOT,process.env.BEL));   // 读牌网络 manifest;null / 不存在 = 不带
 
 /* 三件套模式多出来的适配层(原样塞进生成物)。ES5 写法,不含反引号 / 美元花括号。 */
@@ -298,10 +298,10 @@ function build(netDir,name){
   const hdr3=T3?`(出牌 + 亮主 + 扣底三个网络,${(TRI.total/1048576).toFixed(1)} MB)`:'';
   const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`+(BEL?`\nvar BelNet=__req('bel-net');`:''):'';
   const kodds=T3?JSON.parse(fs.readFileSync(path.join(AI3,'kitty-odds.json'),'utf8')).odds:null;
-  const man3=T3?`\nvar EG_DEFAULT=${EG_DEFAULT}, KODDS=${JSON.stringify(kodds)};\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};\nvar BELMAN=${BEL?JSON.stringify(BEL.man):'null'}, BELBYTES=${BEL?BEL.f32.length:0};`:'';
+  const man3=T3?`\nvar EG_DEFAULT=${EG_DEFAULT>=3&&!BEL?1:EG_DEFAULT}, KODDS=${JSON.stringify(kodds)};\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};\nvar BELMAN=${BEL?JSON.stringify(BEL.man):'null'}, BELBYTES=${BEL?BEL.f32.length:0};`:'';
   const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{},eg:0,egChg:0,egMs:0,egMaxMs:0,egFail:0,egWorker:0,egLate:0,egWorkerErr:null,bel:false,belErr:null,egBelMiss:0`:'';
   const out=`/* 80分 策略网络引擎 ${name}(权重 ${path.relative(ROOT,dir)},迭代 ${meta.iter},自对弈 ${meta.games} 局)${hdr3}。
- * 由 engines/build-nn.js 生成,不要手改。权重在同目录 ${name}.f32,首次加载约 ${(w.length/1048576).toFixed(0)} MB。 */
+ * 由 engines/build-nn.js 生成,不要手改。权重在同目录 ${name}.f32,首次加载约 ${(w.length/1048576).toFixed(0)} MB。${BEL?`收官搜索的读牌网络权重在 ${name}-bel.f32(约 ${(BEL.f32.length/1048576).toFixed(0)} MB)。`:''} */
 (function(){
 'use strict';
 // ---- 极小的 CommonJS 垫片:ai3 下的模块原样打进来;fs / path 只有 Net.load 用,浏览器里不走它 ----
