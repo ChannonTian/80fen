@@ -1,10 +1,11 @@
 /* ai3/eg-search.js —— 收官搜索(PIMC)的一站式入口:测试版 nn 引擎(engines/build-nn.js 打包进浏览器)和验收尺子(test/ai-h2h.js 的 PNET …:eg=)共用。
  *   const ES=require('./eg-search.js');
- *   const S=ES.create({roll:<推演用 NetPolicy,独立实例>,kodds:<ai3/kitty-odds.json 的 odds>,mode:1|2});
+ *   const S=ES.create({roll:<推演用 NetPolicy,独立实例>,kodds:<ai3/kitty-odds.json 的 odds>,mode:1|2|3|4,bel:<读牌网络,3 / 4 档要>});
  *   在内核状态 st 上(轮到 st.cur)刚用 pol 选完一手(pol.choose 之后 pol.sc / pol.buf / K.pos 还有效;i = 选中的下标,n = pol.lastN):
  *   const r=S.pick(st,pol,i,n,pins);   // null = 不搜(手里 > N 张 / 只有 1 个候选);否则 {ts:[牌种…],b,gain,ms}(b = 0 → 网络首选)
  *   pins=ES.pinsOf({declLog,trump,declSeat,levels,dealerKnown})   // 亮主亮出的牌,按座位钉(4 × Uint8Array(54));见 pinsOf
  * 档位(mode):1 = npkw(底牌按庄家扣法 + 「没对子」),2 = npkw-P0.1-H12(再按别家 ≤ 12 张时的出牌似然放软加权);
+ *   3 = bn(猜牌改按读牌网络 ai3/bel-net.js 出的落点概率,create 要给 o.bel),4 = bn-T0.8(网络 logits 温度 0.8,更集中);没给 o.bel 直接抛错。
  *   都是手里 ≤ 8 张、网络前 4 个候选、16 个世界、配对差 > 1 个标准误才改判(ai3/rl/eval-egsearch.js 量过的配置,数字见 docs/notes/ai-progress.md 12-15)。
  * 随机数种子按局面算(seedOf:出牌记录 + 座位),同一局面同一结果 —— 浏览器和 Node 逐手可对账。
  * 这里不引 ai3/rl/lib.js(它要 fs);L 垫片与它同口径:evalPolicy = pol.choose 的候选 / 特征 / 先验 / 前向,utility 同 EPS。 */
@@ -22,7 +23,7 @@ const L={
     return gain-lose+EPS*myPts;
   },
 };
-const SPEC={1:'npkw',2:'npkw-P0.1-H12'};
+const SPEC={1:'npkw',2:'npkw-P0.1-H12',3:'bn',4:'bn-T0.8'};
 const now=()=>typeof performance!=='undefined'?performance.now():Date.now();
 
 /* 局面 → 种子:出牌记录(座位、张数、牌种)+ 座位 + 庄家 + 主,FNV-1a */
@@ -63,7 +64,8 @@ function pinsOf(o){
 function create(o){
   const mode=o.mode||1, N=o.N||8, KC=o.K||4;
   if(!SPEC[mode]) throw new Error('eg-search: 未知档位 '+mode);
-  const PS=require('./eg-pimc.js').create({L,K,roll:o.roll,buryNet:null,W:o.W||16,z:o.z===undefined?1:o.z,kodds:o.kodds});
+  if(/^bn/.test(SPEC[mode])&&!o.bel) throw new Error('eg-search: 档位 '+mode+'('+SPEC[mode]+')要读牌网络 o.bel');
+  const PS=require('./eg-pimc.js').create({L,K,roll:o.roll,buryNet:null,W:o.W||16,z:o.z===undefined?1:o.z,kodds:o.kodds,bel:o.bel});
   const OPT=PS.parse(SPEC[mode]);
   const S={mode,PS,stat:{n:0,chg:0,ms:0,skip:0,ess:0}};
   S.pick=function(st,pol,i,n,pins){

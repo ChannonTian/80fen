@@ -11,7 +11,8 @@
  * --W=w(> 0):真搜索 —— 不偷看,别家手牌(+ 不是庄家时的底)按公开信息抽 w 个世界(ai3/eg-worlds.js,亮主亮出的牌钉住),
  *   所有候选同一批世界;候选 c 对首选的配对差均值 > z × 标准误(--z,默认 1)且 > 0 才改判,取均值最大的。行里多 ms(搜索总毫秒)。
  *   --wcheck=1:每次抽完核对世界(张数、断门、牌的总账与真实一致、钉住的牌)。
- *   --V=猜牌办法(默认 base;见 ai3/eg-pimc.js 的 parse,如 npkw、npkw-P1)。选牌本身在 ai3/eg-pimc.js。 */
+ *   --V=猜牌办法(默认 base;见 ai3/eg-pimc.js 的 parse,如 npkw、npkw-P1、bn)。选牌本身在 ai3/eg-pimc.js。
+ *   --bel=<权重 json>:读牌网络(ai3/bel-net.js),猜牌办法 bn / bn-T0.8 用。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const X=require('./lib3.js'), {L,K}=X;
@@ -39,7 +40,8 @@ const pn=X.loadTriple(NEWD,E,'new'), po=X.loadTriple(OLDD,E,'old');
 const dn=X.mkDecider(E,pn,false), dO=X.mkDecider(E,po,false);
 const rp=L.mkPolicy(path.resolve(arg('roll',path.join(NEWD,'play'))),'roll');      // 推演用的独立实例(自己的 buf / rng,不打乱正局)
 const KODDS=JSON.parse(fs.readFileSync(path.join(__dirname,'..','kitty-odds.json'),'utf8')).odds;
-const PS=require('../eg-pimc.js').create({L,K,roll:rp,buryNet:pn.bury.net,W:NW||16,z:Z,kodds:KODDS}), WS=PS.WS, VOPT=PS.parse(VSPEC);
+const BELP=arg('bel',''), BEL=BELP?require('../bel-net.js').load(path.resolve(BELP)):null;  // 读牌网络(猜牌办法 bn…)
+const PS=require('../eg-pimc.js').create({L,K,roll:rp,buryNet:pn.bury.net,W:NW||16,z:Z,kodds:KODDS,bel:BEL}), WS=PS.WS, VOPT=PS.parse(VSPEC);
 
 const CB=new Uint8Array(64), rollout=PS.rollout;
 

@@ -24,13 +24,18 @@
  *     不动牌桌决策的随机数、不记 stat.lead / follow / fallback(另记 stat.coach / coachSkip / coachMs);重建不了或异常返回 null。
  *   · 收官搜索(v0.8.8,三件套才有):手里 ≤ 8 张、候选 > 1 时,网络前 4 个候选在 16 个按公开信息抽的世界上用同一份出牌网络推演到底,
  *     配对差 > 1 个标准误才改判(ai3/eg-search.js,与验收尺子 test/ai-h2h.js PNET …:eg= 同一份代码,随机数按局面定 → 逐手可对账)。
- *     engine.eg = 档位:0 关(= v0.8.7 行为),1 = npkw(底牌按庄家扣法 + 「没对子」),2 = 再按别家出牌似然加权;默认 EG_DEFAULT。
+ *     engine.eg = 档位:0 关(= v0.8.7 行为),1 = npkw(底牌按庄家扣法 + 「没对子」),2 = 再按别家出牌似然加权,
+ *     3 = bn(猜牌改用读牌网络 ai3/bel-net.js 出的落点概率),4 = bn-T0.8(读牌网络温度 0.8);默认 EG_DEFAULT。
+ *   · 读牌网络(三件套 + 能找到权重才有;env BEL=<bel manifest json>,默认 ai3/out/bel/bel-v1.json,BEL=0 不带):权重(~2 MB)单独放 engines/<name>-bel.f32,
+ *     manifest 内嵌在模块里。出牌权重到了引擎就绪,读牌权重在后面不阻塞地 fetch;到了才能用 3 / 4 档,没到(或 fetch 失败)时选了 3 / 4 的那一手改按 1 档(stat.egBelMiss++,
+ *     失败原因记 stat.belErr,stat.bel = 是否已载入)。Worker 同样要读牌权重:init 消息里带上,晚到则补发 'bel' 消息。
  *     亮主钉牌要 view.declLog(没有就用 view.decl)和 view.levels / view.dealerKnown(没有就只钉与庄家同队的)。教练 coachEval 不搜。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const ROOT=path.join(__dirname,'..'), AI3=path.join(ROOT,'ai3');
 const EG_DEFAULT=+(process.env.EG_DEFAULT||1);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为)
+const BEL_SRC=process.env.BEL===undefined?path.join(AI3,'out/bel/bel-v1.json'):(process.env.BEL==='0'?null:path.resolve(ROOT,process.env.BEL));   // 读牌网络 manifest;null / 不存在 = 不带
 
 /* 三件套模式多出来的适配层(原样塞进生成物)。ES5 写法,不含反引号 / 美元花括号。 */
 const TRIPLE_CODE=String.raw`
@@ -104,15 +109,17 @@ function aiDiscard(hand,trump,opt){
 // 不卡界面:页面排 AI 出牌时先调 prepare(view, plays),在 Web Worker 里(同一个文件、同一份出牌网络、同一个随机数种子)算好,
 // 定时器到点后页面等它算完再调 aiChoose…,egHook 直接用缓存。Worker 起不来(file:// 等)→ 在 aiChoose… 里同步算。
 // prepare 发出去还没回来就被问(页面等超时)→ 这一手不搜,用网络首选(不在主线程上再算一遍)。
-var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[];
+var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[], bel=null, belAb=null;
 var wk=null, wkReady=false, wkSeq=0, wkPend={};
-function egSearch(mode){ if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode}); return egObj[mode]; }
+// 3 / 4 档要读牌网络;没载入(还没到 / 失败 / 没打包)就按 1 档
+function egEff(mode){ return mode>=3&&!bel?1:mode; }
+function egSearch(mode){ mode=egEff(mode); if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode,bel:bel}); return egObj[mode]; }
 function egPinsOf(view){
   return EGS.pinsOf({declLog:view.declLog||(view.decl?[view.decl]:[]),trump:view.trump,declSeat:view.declSeat,
     levels:view.levels,dealerKnown:view.dealerKnown});
 }
 function egKey(view,plays){
-  var h=(view.history||[]).concat(plays||[]), a=[egMode,view.seat,view.declSeat,view.hand.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(',')];
+  var h=(view.history||[]).concat(plays||[]), a=[egEff(egMode),view.seat,view.declSeat,view.hand.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(',')];
   for(var k=0;k<h.length;k++) a.push(h[k].seat+':'+h[k].cards.map(VS.typeOf).sort(function(x,y){ return x-y; }).join(','));
   return a.join('|');
 }
@@ -128,6 +135,7 @@ function egPut(key,ent){ egCache[key]=ent; egKeys.push(key); while(egKeys.length
 function egHook(view,plays,x){
   if(!egMode||!PR||!(x.n>1)||view.hand.length>8) return x;
   try{
+    if(egMode>=3&&!bel) stat.egBelMiss++;
     var key=egKey(view,plays), c=egCache[key], r;
     if(c){
       if(!c.done){ stat.egLate++; return x; }
@@ -169,10 +177,11 @@ function startWorker(ab){
     wk.onmessage=function(ev){ var m=ev.data;
       if(m.t==='ready'){ wkReady=true; return; }
       if(m.t==='err'){ wkFail('初始化:'+m.msg); return; }
+      if(m.t==='belerr'){ wkFail('读牌网络:'+m.msg); return; }
       if(m.t==='res'){ var f=wkPend[m.id]; if(f){ delete wkPend[m.id]; f(m); } } };
     wk.onerror=function(e){ if(e&&e.preventDefault) e.preventDefault(); wkFail(e&&e.message||'出错'); };
-    var cp=ab.slice(TRI.play.off,TRI.play.off+TRI.play.len);
-    wk.postMessage({t:'init',ab:cp},[cp]);
+    var cp=ab.slice(TRI.play.off,TRI.play.off+TRI.play.len), bp=belAb?belAb.slice(0):null;
+    wk.postMessage({t:'init',ab:cp,bel:bp},bp?[cp,bp]:[cp]);
   }catch(e){ wkFail(e&&e.message||e); }
 }
 // 页面排 AI 出牌时调:要搜的局面在 Worker 里先算,返回 Promise(算完 resolve);不需要 / 没有 Worker → null
@@ -185,12 +194,31 @@ function prepare(view,plays){
     var id=++wkSeq, ent={done:false};
     ent.pending=new Promise(function(res){ wkPend[id]=function(m){ ent.done=true; ent.r=m.r; ent.err=m.err; ent.pending=null; res(); }; });
     egPut(key,ent);
-    wk.postMessage({t:'search',id:id,view:slimView(view),plays:plays.map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),mode:egMode});
+    wk.postMessage({t:'search',id:id,view:slimView(view),plays:plays.map(function(p){ return {seat:p.seat,cards:slimCards(p.cards)}; }),mode:egEff(egMode)});
     return ent.pending;
   }catch(e){
     if(!warned['prep']){ warned['prep']=1; console.warn('[nn 引擎] prepare 出错:'+(e&&e.message||e)); }
     return null;
   }
+}
+// 读牌网络:主线程 / Worker 共用的装载;换了网络,按档位缓存的搜索对象作废
+function setBel(ab){
+  bel=BelNet.load({manifest:BELMAN,f32:ab}); egObj={}; stat.bel=true;
+}
+// 主线程:出牌权重就绪、引擎注册之后再不阻塞地取读牌权重;失败只记账,3 / 4 档一直按 1 档
+function loadBel(){
+  if(!BELMAN) return;
+  fetch(new URL(NAME+'-bel.f32',SRC)).then(function(r){
+    if(!r.ok) throw new Error('读牌权重请求失败 '+(r.status||''));
+    return r.arrayBuffer();
+  }).then(function(ab){
+    if(ab.byteLength!==BELBYTES) throw new Error('读牌权重长度 '+ab.byteLength+' ≠ '+BELBYTES);
+    belAb=ab; setBel(ab);
+    if(wk){ try{ var bp=ab.slice(0); wk.postMessage({t:'bel',ab:bp},[bp]); }catch(e){ wkFail(e&&e.message||e); } }
+  }).catch(function(e){
+    stat.belErr=String(e&&e.message||e);
+    if(!warned['bel']){ warned['bel']=1; console.warn('[nn 引擎] 读牌网络没载入,3 / 4 档按 1 档:'+stat.belErr); }
+  });
 }
 // Worker 里:收权重、建网络,按请求算
 function workerMain(){
@@ -200,8 +228,13 @@ function workerMain(){
       try{
         P=new NetPolicy(new Net(MAN,new Float32Array(m.ab)),K.makeRng(1));
         EGS=__req('eg-search'); PR=new NetPolicy(P.net,K.makeRng(1));
+        if(m.bel) setBel(m.bel);
         self.postMessage({t:'ready'});
       }catch(e){ self.postMessage({t:'err',msg:String(e&&e.message||e)}); }
+      return;
+    }
+    if(m.t==='bel'){
+      try{ setBel(m.ab); }catch(e){ self.postMessage({t:'belerr',msg:String(e&&e.message||e)}); }
       return;
     }
     if(m.t==='search'){
@@ -229,6 +262,14 @@ function readNet(d){
   return {man,w};
 }
 function build(netDir,name){
+  const triple0=['play','bid','bury'].every(k=>fs.existsSync(path.join(path.resolve(ROOT,netDir),k,'manifest.json')));
+  let BEL=null;   // {man,f32:Buffer} 或 null
+  if(triple0&&BEL_SRC&&fs.existsSync(BEL_SRC)){
+    const man=JSON.parse(fs.readFileSync(BEL_SRC,'utf8')), f32=fs.readFileSync(path.join(path.dirname(BEL_SRC),man.f32));
+    const want=4*Math.max(...man.layers.map(l=>l.b+l.out));
+    if(f32.length!==want) throw new Error(`${BEL_SRC} 的权重长度 ${f32.length} ≠ manifest 要的 ${want}`);
+    BEL={man,f32};
+  }
   const dir=path.resolve(ROOT,netDir);
   const triple=['play','bid','bury'].every(k=>fs.existsSync(path.join(dir,k,'manifest.json')));
   const meta=JSON.parse(fs.readFileSync(path.join(dir,'meta.json'),'utf8'));
@@ -243,7 +284,7 @@ function build(netDir,name){
   }else{
     ({man,w}=readNet(dir));
   }
-  const mods=['kernel','feat','prior','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy','eg-worlds','eg-lik','eg-pimc','eg-search']:[]).map(m=>{
+  const mods=['kernel','feat','prior','net','policy','view-state'].concat(triple?['cand-net','bid-feat','bid-hints','bid-policy','bury-feat','bury-policy','eg-worlds','eg-lik','eg-pimc','eg-search']:[]).concat(BEL?['bel-feat','bel-net']:[]).map(m=>{
     const src=fs.readFileSync(path.join(AI3,m+'.js'),'utf8');
     return `__defs[${JSON.stringify(m)}]=function(module,exports,require){\n${src}\n};`;
   }).join('\n');
@@ -255,10 +296,10 @@ function build(netDir,name){
 `;
   const T3=triple;   // 三件套才有的几段(单网络模式下全是空串)
   const hdr3=T3?`(出牌 + 亮主 + 扣底三个网络,${(TRI.total/1048576).toFixed(1)} MB)`:'';
-  const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`:'';
+  const req3=T3?`\nvar CandNet=__req('cand-net'), BidPolicy=__req('bid-policy'), BuryPolicy=__req('bury-policy');`+(BEL?`\nvar BelNet=__req('bel-net');`:''):'';
   const kodds=T3?JSON.parse(fs.readFileSync(path.join(AI3,'kitty-odds.json'),'utf8')).odds:null;
-  const man3=T3?`\nvar EG_DEFAULT=${EG_DEFAULT}, KODDS=${JSON.stringify(kodds)};\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};`:'';
-  const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{},eg:0,egChg:0,egMs:0,egMaxMs:0,egFail:0,egWorker:0,egLate:0,egWorkerErr:null`:'';
+  const man3=T3?`\nvar EG_DEFAULT=${EG_DEFAULT}, KODDS=${JSON.stringify(kodds)};\nvar TRI=${JSON.stringify({play:{off:TRI.play.off,len:TRI.play.len},bid:{man:TRI.bid.man,off:TRI.bid.off,len:TRI.bid.len},bury:{man:TRI.bury.man,off:TRI.bury.off,len:TRI.bury.len},total:TRI.total})};\nvar BELMAN=${BEL?JSON.stringify(BEL.man):'null'}, BELBYTES=${BEL?BEL.f32.length:0};`:'';
+  const stat3=T3?`,bid:0,bidNet:0,bidMs:0,bury:0,buryMs:0,buryFallback:0,openFallback:0,openSkips:{},eg:0,egChg:0,egMs:0,egMaxMs:0,egFail:0,egWorker:0,egLate:0,egWorkerErr:null,bel:false,belErr:null,egBelMiss:0`:'';
   const out=`/* 80分 策略网络引擎 ${name}(权重 ${path.relative(ROOT,dir)},迭代 ${meta.iter},自对弈 ${meta.games} 局)${hdr3}。
  * 由 engines/build-nn.js 生成,不要手改。权重在同目录 ${name}.f32,首次加载约 ${(w.length/1048576).toFixed(0)} MB。 */
 (function(){
@@ -373,7 +414,7 @@ function coachEval(view,plays){
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
-  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,\n  get eg(){ return egMode; }, set eg(v){ egMode=+v||0; },\n  prepare:prepare,':''}
+  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,\n  get eg(){ return egMode; }, set eg(v){ v=+v; egMode=v>=0&&v<=4?v|0:0; },\n  prepare:prepare,':''}
   get AIP(){ return base().AIP; },
   stat:stat};
 
@@ -383,14 +424,15 @@ var pr=waits[NAME]=fetch(new URL(NAME+'.f32',SRC)).then(function(r){
   if(!r.ok) throw new Error('权重请求失败 '+(r.status||''));
   return r.arrayBuffer();
 }).then(function(ab){
-${T3?LOAD3:LOAD1}  (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;
+${T3?LOAD3:LOAD1}  (window.__ENGINES=window.__ENGINES||{})[NAME]=engine;${T3?'\n  loadBel();':''}
 });
 pr.catch(function(){});   // 页面那边会处理失败;这里挂一个空处理,免得没人接时报 unhandledrejection
 })();
 `;
   fs.writeFileSync(path.join(__dirname,name+'.js'),out);
   fs.writeFileSync(path.join(__dirname,name+'.f32'),w);
-  console.log(`engines/${name}.js  ${(out.length/1024).toFixed(0)} KB   engines/${name}.f32  ${(w.length/1048576).toFixed(1)} MB  ← ${path.relative(ROOT,dir)} (iter ${meta.iter}, ${meta.games} 局)`);
+  if(BEL) fs.writeFileSync(path.join(__dirname,name+'-bel.f32'),BEL.f32);
+  console.log(`engines/${name}.js  ${(out.length/1024).toFixed(0)} KB   engines/${name}.f32  ${(w.length/1048576).toFixed(1)} MB  ← ${path.relative(ROOT,dir)} (iter ${meta.iter}, ${meta.games} 局)${BEL?`;  engines/${name}-bel.f32  ${(BEL.f32.length/1048576).toFixed(1)} MB(读牌网络)`:''}`);
 }
 if(require.main===module) build(process.argv[2]||'ai3/out/net-rl1',process.argv[3]||'nn-rl1');
 module.exports={build};
