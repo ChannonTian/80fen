@@ -7,6 +7,7 @@
  * 可选(prep 的第 4 个参数 opt):
  *   opt.nopair —— 跟牌结构透露的「这门没对子了」:领出里有 need 对、某家这门跟满了却只跟了 cp < need 对 → 那一刻起这家这门没有对子(硬约束)。
  *   opt.kodds  —— 底牌是庄家挑的:牌类 → 进底几率比(ai3/kitty-odds.json 的 odds,牌类见 cat());先按几率比逐张挑满底,再把其余牌均匀分给三家。
+ *   opt.bel    —— 读牌网络(ai3/bel-net.js):函数 (st,me,pins,W)→Float32Array(216),下标 牌种*4+位置(下家/对家/上家/底)= 一张该牌落在该位置的概率;有它时放牌权重 ∝ q·剩余容量/初始容量,底也走这条路(不用 kodds)。
  *   opt.leak   —— 只给量尺子用(偷看):把这个比例的没见过的牌钉到真实位置(opt.leakSeed 定挑哪些),看猜得更准能值多少。
  * 没用的:出牌习惯。
  * 抽法:钉住的牌先放;其余牌随机排序后逐张放,落到每个允许位置的概率 ∝ 该位置剩余容量,放之前用 Hall 条件(5 个有效花色 × 4 个位置)
@@ -17,7 +18,7 @@ const K=require('./kernel.js');
 function create(){
   const U=new Uint8Array(54), V=new Uint8Array(20), PL=new Uint8Array(216), NP=new Uint8Array(20), KW=new Float64Array(54), CNT=new Uint8Array(216);
   const W={me:0,seats:[0,0,0],hasKit:false,cap:[0,0,0,0],allow:new Uint8Array(5),fixed:[[],[],[],[]],free:[],n0:new Int32Array(5),eff:null,usedPins:true,
-    np:null,kw:null,npFail:0};
+    np:null,kw:null,npFail:0,q:null,cap0:null};
   /* Hall:每个有效花色子集 G,G 里剩下的牌数 ≤ G 能去的位置的剩余容量之和 */
   function feas(n,cap){
     for(let G=1;G<32;G++){
@@ -69,9 +70,11 @@ function create(){
       b={cap,fixed,free,n0};
     }
     W.cap=b.cap; W.fixed=b.fixed; W.free=b.free; W.n0=b.n0;
+    W.q=null;
+    if(opt.bel){ W.cap0=b.cap.slice(); W.q=opt.bel(st,me,pins,W); W.kw=null; }   // 读牌网络:q[牌种*4+位置] = 一张该牌落在该位置的概率(已按允许位置归一),放牌时权重 q·cap/cap0
     return W;
   };
-  const OUT=[[],[],[],[]];
+  const OUT=[[],[],[],[]], BW=new Float64Array(4);
   /* 按容量逐张放(t 不能进的位置:断门、或「这门没对子」且这家已有一张 t);走进死路返回 false */
   function place(cards,n,cap,np){
     const eff=W.eff;
@@ -79,10 +82,13 @@ function create(){
       const g=eff[t]; let m=W.allow[g];
       if(np) for(let j=0;j<3;j++) if(np[W.seats[j]*5+g]&&CNT[j*54+t]) m&=~(1<<j);
       for(;;){
-        let tot=0; for(let j=0;j<4;j++) if(m>>j&1) tot+=cap[j];
+        let tot=0;
+        if(W.q){ for(let j=0;j<4;j++) if((m>>j&1)&&cap[j]>0){ BW[j]=(W.q[t*4+j]+1e-6)*cap[j]/W.cap0[j]; tot+=BW[j]; } else BW[j]=0; }
+        else for(let j=0;j<4;j++) if(m>>j&1) tot+=cap[j];
         if(tot<=0){ if(np) return false; throw new Error('eg-worlds: 走进死路'); }
         let r=rng0()*tot, j=0, last=-1;
-        for(j=0;j<4;j++){ if(!(m>>j&1)||cap[j]<=0) continue; last=j; r-=cap[j]; if(r<0) break; }
+        if(W.q){ for(j=0;j<4;j++){ if(BW[j]<=0) continue; last=j; r-=BW[j]; if(r<0) break; } }
+        else for(j=0;j<4;j++){ if(!(m>>j&1)||cap[j]<=0) continue; last=j; r-=cap[j]; if(r<0) break; }
         if(j===4) j=last;
         n[g]--; cap[j]--;
         if(feas(n,cap)){ OUT[j].push(t); CNT[j*54+t]++; break; }
