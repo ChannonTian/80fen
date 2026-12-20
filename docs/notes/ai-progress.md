@@ -8,6 +8,8 @@
 
 ## 〇、接手速览(按日期,最新的在最上面)
 
+> **12-20 晚:掼蛋搬到新仓库 `channontian/guandan`(main)。** 以 guandan-rl 为基础用 JS 重写规则 + 网络推理,规则按国家竞技规则;与原版对账全过(规则 / 特征 47k 步逐位相同,网络 22k 步 argmax 全同)。之后掼蛋的进度只记在那边的 `docs/progress.md`;本仓库 `docs/guandan/` 是旧副本。
+
 > **12-20:掼蛋开放权重互打做完(产品方:先做互打,再定路线;掼蛋要新建仓库,但先做互打)。** 结果 [`docs/guandan/arena.md`](../guandan/arena.md):官方离线裁判下,guandan-rl v1.16.1 只用网络对 DanKS-Train v0.1.1 小局 68.8%(474 小局)、整局 43/48;加残局搜索 69.7%、22/24;DanKS-Train 对 DanZero 52.1%、14/24。强弱:guandan-rl > DanLM > DanZero V1T > DanKS-Train ≈ DanZero。**下一步等产品方:** 定路线(在 guandan-rl 上续做 / 照 80fen 自建)和新仓库名;对局脚本暂放 `docs/guandan/arena/`,建仓后搬走。
 
 > **12-19:产品方说下一个项目做掼蛋 AI(机器学习)。** 已存国家《竞技掼蛋竞赛规则(试行)》全文 [`docs/guandan/rules-2022-competition.md`](../guandan/rules-2022-competition.md)(第三方转载,附录表缺),现成研究 / 开放权重 / 训练方法调研在 [`docs/guandan/research.md`](../guandan/research.md)。要点:有能直接用的开放权重(wlx7/guandan-rl MIT、DanKS-Train Apache-2.0),学术主线是 DMC → 候选 + PPO,没人学进贡、没人做显式读牌。**下一步等产品方定:** 在 guandan-rl 上续做,还是照 80fen nn-rl 管线自建;放不放在这个仓库。
