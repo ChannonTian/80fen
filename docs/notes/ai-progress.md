@@ -8,6 +8,8 @@
 
 ## 〇、接手速览(按日期,最新的在最上面)
 
+> **12-20:掼蛋开放权重互打做完(产品方:先做互打,再定路线;掼蛋要新建仓库,但先做互打)。** 结果 [`docs/guandan/arena.md`](../guandan/arena.md):官方离线裁判下,guandan-rl v1.16.1 只用网络对 DanKS-Train v0.1.1 小局 68.8%(474 小局)、整局 43/48;加残局搜索 69.7%、22/24;DanKS-Train 对 DanZero 52.1%、14/24。强弱:guandan-rl > DanLM > DanZero V1T > DanKS-Train ≈ DanZero。**下一步等产品方:** 定路线(在 guandan-rl 上续做 / 照 80fen 自建)和新仓库名;对局脚本暂放 `docs/guandan/arena/`,建仓后搬走。
+
 > **12-19:产品方说下一个项目做掼蛋 AI(机器学习)。** 已存国家《竞技掼蛋竞赛规则(试行)》全文 [`docs/guandan/rules-2022-competition.md`](../guandan/rules-2022-competition.md)(第三方转载,附录表缺),现成研究 / 开放权重 / 训练方法调研在 [`docs/guandan/research.md`](../guandan/research.md)。要点:有能直接用的开放权重(wlx7/guandan-rl MIT、DanKS-Train Apache-2.0),学术主线是 DMC → 候选 + PPO,没人学进贡、没人做显式读牌。**下一步等产品方定:** 在 guandan-rl 上续做,还是照 80fen nn-rl 管线自建;放不放在这个仓库。
 
 > **12-17:产品方「继续」→ v0.8.8 = nn-rl3 + 收官搜索(标准档 npkw)做好,在分支 `claude/ai-search`;12-18 产品方点「开 PR」→ 合进 main(squash 的 #104 树与本分支历史里的 27704d8 相同,按本分支取)、check-sync --full 再过,开了 PR #105,等产品方合。**

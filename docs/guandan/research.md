@@ -52,7 +52,7 @@
 
 ## 五、建议的下一步(待产品方定)
 
-1. 先把 `wlx7/guandan-rl` 的权重和 `DanKS-Train` 的权重拉下来,在同一个裁判程序(OpenGuanDan 或 guandan-rl 自带)里互打 —— 一天内就知道站在谁的肩膀上起步。
+1. ~~先把 guandan-rl 和 DanKS-Train 的权重拉下来互打~~ **12-20 做完,见 [`arena.md`](arena.md):** guandan-rl 只用网络对 DanKS-Train 小局 68.8%、整局 43/48;DanKS-Train 对 DanZero 小局 52%(≈ DanZero 水平)。起点选 guandan-rl。
 2. 规则以本目录 `rules-2022-competition.md`(国家竞技规则)为准,先列出各仓库规则和它的差异(打 A 三次退回、抗贡条件等)。
 3. 决定路线:**直接在 guandan-rl(MIT)上续训 / 改**,还是照 80fen 的 nn-rl 管线自建(JS 浏览器推理 + PPO)。前者起点高,后者和现有产品界面、浏览器部署一致。
 
