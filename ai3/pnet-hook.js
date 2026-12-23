@@ -3,7 +3,7 @@
  *   PNET=<权重目录>[:agree][:early](或逗号分隔的 flag)
  *   被测方的打牌阶段由 ai3 策略网络 argmax 决定;亮主 / 埋底仍用引擎;
  *   early = 手里 > 12 张用网络、≤ 12 张交还引擎(带收官搜索);agree 在尺子里被忽略(只有 ai-h2h 统计一致率)。
- *   eg=1|2|3|4 = 网络的收官搜索(3 / 4 = 猜牌用读牌网络,权重取环境变量 BELNET,默认 ai3/out/bel/bel-v1.json)(ai3/eg-search.js,与测试版 nn 引擎同一份;手里 ≤ 8 张时搜),开打前 hook.setPins(ES.pinsOf(…)) 给亮主钉牌。
+ *   eg=1|2|3|4|5 = 网络的收官搜索(3 / 4 / 5 = 猜牌用读牌网络,权重取环境变量 BELNET,默认 ai3/out/bel2/bel-v2.json;5 = 手里 ≤ 12 张就搜)(ai3/eg-search.js,与测试版 nn 引擎同一份;手里 ≤ 8 张时搜,5 档 ≤ 12 张),开打前 hook.setPins(ES.pinsOf(…)) 给亮主钉牌。
  * 不设 PNET 时 create() 返回 null,尺子里一切照旧。
  *
  * 用法(整局类尺子:ai-pool / records-seat-swap):
@@ -22,7 +22,7 @@ function create(spec){
   const [dir,flag]=spec.split(':'), fl=(flag||'').split(',');
   const st=KERN.newState(), P=new NetPolicy(Net.load(dir),KERN.makeRng(1)), KBUF=new Uint8Array(64);
   const fg=fl.find(f=>/^eg=\d$/.test(f)), ES=fg?require('./eg-search.js'):null;
-  const egs=ES?ES.create({roll:new NetPolicy(P.net,KERN.makeRng(1)),mode:+fg.slice(3),bel:+fg.slice(3)>=3?require('./bel-net.js').load(require('path').resolve(process.env.BELNET||require('path').join(__dirname,'out/bel/bel-v1.json'))):null,
+  const egs=ES?ES.create({roll:new NetPolicy(P.net,KERN.makeRng(1)),mode:+fg.slice(3),bel:+fg.slice(3)>=3?require('./bel-net.js').load(require('path').resolve(process.env.BELNET||require('path').join(__dirname,'out/bel2/bel-v2.json'))):null,
     kodds:JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'kitty-odds.json'),'utf8')).odds}):null;
   const hook={
     dir, early:fl.includes('early'), P, st, nnet:0, nsync:0, nskip:0, skips:{}, egs, pins:null,
