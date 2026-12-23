@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 caffeinate -i -w $$ &
 OUT=ai3/out/eg-h2h; mkdir -p $OUT
 jobs=()
-# ACC=档位列表(默认 "1 2" = v0.8.8 验收原样);档 2 只对 v0.7.67,其余档对 v0.7.67 + 4 个历史测试版。档 3 / 4 = 读牌网络(BELNET,默认 ai3/out/bel/bel-v1.json)。
+# ACC=档位列表(默认 "1 2" = v0.8.8 验收原样);档 2 只对 v0.7.67,其余档对 v0.7.67 + 4 个历史测试版。档 3 / 4 / 5 = 读牌网络(BELNET,默认 ai3/out/bel/bel-v1.json;v0.8.10 验收:ACC=5 BELNET=ai3/out/bel2/bel-v2.json)。
 for g in ${ACC:-1 2}; do
   for base in 1600000 1700000; do for k in 0 1 2 3; do jobs+=("EG$g $((base+k*350)) v0.7.67"); done; done
   [ $g = 2 ] && continue

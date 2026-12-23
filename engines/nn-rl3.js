@@ -1,5 +1,5 @@
 /* 80分 策略网络引擎 nn-rl3(权重 ai3/out/rl4p/ckpt/c0807,迭代 807,自对弈 3300150 局)(出牌 + 亮主 + 扣底三个网络,14.7 MB)。
- * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl3.f32,首次加载约 15 MB。收官搜索的读牌网络权重在 nn-rl3-bel.f32(约 2 MB)。 */
+ * 由 engines/build-nn.js 生成,不要手改。权重在同目录 nn-rl3.f32,首次加载约 15 MB。收官搜索的读牌网络权重在 nn-rl3-bel.f32(约 4 MB)。 */
 (function(){
 'use strict';
 // ---- 极小的 CommonJS 垫片:ai3 下的模块原样打进来;fs / path 只有 Net.load 用,浏览器里不走它 ----
@@ -1975,7 +1975,8 @@ __defs["eg-search"]=function(module,exports,require){
  *   pins=ES.pinsOf({declLog,trump,declSeat,levels,dealerKnown})   // 亮主亮出的牌,按座位钉(4 × Uint8Array(54));见 pinsOf
  * 档位(mode):1 = npkw(底牌按庄家扣法 + 「没对子」),2 = npkw-P0.1-H12(再按别家 ≤ 12 张时的出牌似然放软加权);
  *   3 = bn(猜牌改按读牌网络 ai3/bel-net.js 出的落点概率,create 要给 o.bel),4 = bn-T0.8(网络 logits 温度 0.8,更集中);没给 o.bel 直接抛错。
- *   都是手里 ≤ 8 张、网络前 4 个候选、16 个世界、配对差 > 1 个标准误才改判(ai3/rl/eval-egsearch.js 量过的配置,数字见 docs/notes/ai-progress.md 12-15)。
+ *   5 = bn 且手里 ≤ 12 张就搜(v0.8.10 起;读牌 v2 让 9~12 张猜得够准,放宽才划算,见 docs/notes/ai-progress.md 12-23)。
+ *   除 5 档外都是手里 ≤ 8 张;都是网络前 4 个候选、16 个世界、配对差 > 1 个标准误才改判(ai3/rl/eval-egsearch.js 量过的配置,数字见 docs/notes/ai-progress.md 12-15)。
  * 随机数种子按局面算(seedOf:出牌记录 + 座位),同一局面同一结果 —— 浏览器和 Node 逐手可对账。
  * 这里不引 ai3/rl/lib.js(它要 fs);L 垫片与它同口径:evalPolicy = pol.choose 的候选 / 特征 / 先验 / 前向,utility 同 EPS。 */
 'use strict';
@@ -1992,7 +1993,7 @@ const L={
     return gain-lose+EPS*myPts;
   },
 };
-const SPEC={1:'npkw',2:'npkw-P0.1-H12',3:'bn',4:'bn-T0.8'};
+const SPEC={1:'npkw',2:'npkw-P0.1-H12',3:'bn',4:'bn-T0.8',5:'bn'}, NOF={5:12};   // NOF:该档手里 ≤ 几张才搜(默认 8)
 const now=()=>typeof performance!=='undefined'?performance.now():Date.now();
 
 /* 局面 → 种子:出牌记录(座位、张数、牌种)+ 座位 + 庄家 + 主,FNV-1a */
@@ -2031,7 +2032,7 @@ function pinsOf(o){
 }
 
 function create(o){
-  const mode=o.mode||1, N=o.N||8, KC=o.K||4;
+  const mode=o.mode||1, N=o.N||NOF[mode]||8, KC=o.K||4;
   if(!SPEC[mode]) throw new Error('eg-search: 未知档位 '+mode);
   if(/^bn/.test(SPEC[mode])&&!o.bel) throw new Error('eg-search: 档位 '+mode+'('+SPEC[mode]+')要读牌网络 o.bel');
   const PS=require('./eg-pimc.js').create({L,K,roll:o.roll,buryNet:null,W:o.W||16,z:o.z===undefined?1:o.z,kodds:o.kodds,bel:o.bel});
@@ -2054,7 +2055,7 @@ function create(o){
   };
   return S;
 }
-module.exports={create,pinsOf,seedOf,L,SPEC};
+module.exports={create,pinsOf,seedOf,L,SPEC,NOF};
 
 };
 __defs["bel-feat"]=function(module,exports,require){
@@ -2197,6 +2198,7 @@ module.exports={TOKB,M,TD,SD,SSCALE,S:{HAND:S_HAND,FREE:S_FREE,SEAT:S_SEAT,SEATS
 __defs["bel-net"]=function(module,exports,require){
 /* ai3/bel-net.js —— 读牌网络的 JS 前向(权重由 ai3/rl/bel-train.py 导出:bel-v1.json + bel-v1.f32)。
  *   const net=require('./bel-net.js').load('ai3/out/bel/bel-v1.json');
+ *   层宽从清单里读(v1:token 128→64,静态 512→256;v2 更宽也是同一套层名)
  *   net.probs(st,me,pins,W,tau)   // W = 已 prep(st,me,pins,{nopair:true}) 的 eg-worlds;返回 Float32Array(216),下标 牌种*4+位置(下家 / 对家 / 上家 / 底)
  *                                 // = 一张该牌落在该位置的概率(掩码 softmax,温度 tau);给 eg-worlds 的 opt.bel 用
  *   net.logits(stat,meta,cards,nTok,me) // 底层:已展平的特征 → 54×4 logits(规范牌槽),对拍用
@@ -2215,10 +2217,11 @@ function load(src){
   L.t1.wt=tr(L.t1); L.m1.wt=tr(L.m1);
   if(man.SD!==BF.SD||man.TD!==BF.TD) throw new Error('bel-net: 权重与 bel-feat 布局不一致');
   const TD=BF.TD, SD=BF.SD, SS=Float32Array.from(man.SSCALE), PS=man.POOLSC;
-  const x=new Float32Array(TD), h1=new Float32Array(L.t1.out), h2=new Float32Array(64), pool=new Float32Array(256), z=new Float32Array(256+SD), a1=new Float32Array(L.m1.out), a2=new Float32Array(L.m2.out), lg=new Float32Array(216);
+  if(L.t1.in!==TD||L.m1.in!==4*L.t2.out+SD) throw new Error('bel-net: 层宽对不上');
+  const x=new Float32Array(TD), h1=new Float32Array(L.t1.out), E2=L.t2.out, NP=4*E2, h2=new Float32Array(E2), pool=new Float32Array(NP), z=new Float32Array(NP+SD), a1=new Float32Array(L.m1.out), a2=new Float32Array(L.m2.out), lg=new Float32Array(216);
   function dense(l,inp,out){                                // out = relu?(W inp + b),W 行主 [out][in]
     const n=l.in, no=l.out, w=l.w;
-    for(let o=0;o<no;o++){ let s=l.b[o]; const r=o*n; for(let i=0;i<n;i++) s+=w[r+i]*inp[i]; out[o]=s; }
+    for(let o=0;o<no;o++){ let s=l.b[o]; const r=o*n; for(let i=0;i<n;i++) s+=w[r+i]*inp[i]; out[o]=s; }   // 求和顺序别改(要和 v1 逐位一致)
   }
   function sparse(l,inp,n,out){                              // 输入稀疏:只累加非零
     const no=l.out, wt=l.wt; for(let o=0;o<no;o++) out[o]=l.b[o];
@@ -2232,12 +2235,12 @@ function load(src){
       for(let i=0;i<nTok;i++){
         const o=i*BF.TOKB; BF.expandToken(meta,o,cards,co,me,x,0); co+=meta[o+BF.M.NC];
         sparse(L.t1,x,TD,h1); relu(h1,L.t1.out);
-        dense(L.t2,h1,h2); relu(h2,64);
-        const rel=(meta[o+BF.M.SEAT]-me)&3, po=rel*64; for(let k=0;k<64;k++) pool[po+k]+=h2[k];
+        dense(L.t2,h1,h2); relu(h2,E2);
+        const rel=(meta[o+BF.M.SEAT]-me)&3, po=rel*E2; for(let k=0;k<E2;k++) pool[po+k]+=h2[k];
       }
       for(let k=0;k<SD;k++) z[k]=stat[k]*SS[k];
-      for(let k=0;k<256;k++) z[SD+k]=pool[k]*PS;
-      sparse(L.m1,z,256+SD,a1); relu(a1,L.m1.out);
+      for(let k=0;k<NP;k++) z[SD+k]=pool[k]*PS;
+      sparse(L.m1,z,NP+SD,a1); relu(a1,L.m1.out);
       dense(L.m2,a1,a2); relu(a2,L.m2.out);
       dense(L.m3,a2,lg);
       return lg;
@@ -2273,9 +2276,9 @@ var BelNet=__req('bel-net');
 var NAME="nn-rl3";
 var MAN={"SD":656,"CD":66,"h1":1024,"h2":512,"tensors":[{"name":"e1.weight","shape":[1024,656],"offset":0,"n":671744},{"name":"e1.bias","shape":[1024],"offset":671744,"n":1024},{"name":"e2.weight","shape":[1024,1024],"offset":672768,"n":1048576},{"name":"e2.bias","shape":[1024],"offset":1721344,"n":1024},{"name":"wa.weight","shape":[512,1024],"offset":1722368,"n":524288},{"name":"wa.bias","shape":[512],"offset":2246656,"n":512},{"name":"wb.weight","shape":[512,66],"offset":2247168,"n":33792},{"name":"c2.weight","shape":[512,512],"offset":2280960,"n":262144},{"name":"c2.bias","shape":[512],"offset":2543104,"n":512},{"name":"o.weight","shape":[1,512],"offset":2543616,"n":512},{"name":"o.bias","shape":[1],"offset":2544128,"n":1},{"name":"eP.weight","shape":[1024,216],"offset":2544129,"n":221184}],"tau":1,"prior":1,"PD":216,"pscale":0.008};
 var META={"iter":807,"games":3300150};
-var EG_DEFAULT=3, KODDS={"J":0.0002,"L":0.0001,"N2":6.9847,"N3":5.86,"N4":4.5822,"N5":1.401,"N6":3.3296,"N7":2.3253,"N8":1.7111,"N9":1.2805,"NA":0.0009,"NJ":0.9509,"NK":0.3101,"NQ":0.834,"NT":0.664,"T2":0.0013,"T3":0.0004,"T4":0.0004,"T5":0.0004,"T6":0.0004,"T7":0.0004,"T8":0.0004,"T9":0.0004,"TA":0.0004,"TJ":0.0004,"TK":0.0004,"TQ":0.0004,"TT":0.0004};
+var EG_DEFAULT=5, KODDS={"J":0.0002,"L":0.0001,"N2":6.9847,"N3":5.86,"N4":4.5822,"N5":1.401,"N6":3.3296,"N7":2.3253,"N8":1.7111,"N9":1.2805,"NA":0.0009,"NJ":0.9509,"NK":0.3101,"NQ":0.834,"NT":0.664,"T2":0.0013,"T3":0.0004,"T4":0.0004,"T5":0.0004,"T6":0.0004,"T7":0.0004,"T8":0.0004,"T9":0.0004,"TA":0.0004,"TJ":0.0004,"TK":0.0004,"TQ":0.0004,"TT":0.0004};
 var TRI={"play":{"off":0,"len":11061252},"bid":{"man":{"SD":142,"CD":40,"h1":512,"h2":256,"nout":2,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,1,1,1,1,1,1,0.125,0.004000000189989805,0.004000000189989805,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.004000000189989805,0.02500000037252903,0.02500000037252903,1,1,1,0.02500000037252903,0.02500000037252903,1],"tensors":[{"name":"e1.weight","shape":[512,142],"offset":0,"n":72704},{"name":"e1.bias","shape":[512],"offset":72704,"n":512},{"name":"e2.weight","shape":[512,512],"offset":73216,"n":262144},{"name":"e2.bias","shape":[512],"offset":335360,"n":512},{"name":"wa.weight","shape":[256,512],"offset":335872,"n":131072},{"name":"wa.bias","shape":[256],"offset":466944,"n":256},{"name":"wb.weight","shape":[256,40],"offset":467200,"n":10240},{"name":"c2.weight","shape":[256,256],"offset":477440,"n":65536},{"name":"c2.bias","shape":[256],"offset":542976,"n":256},{"name":"o.weight","shape":[2,256],"offset":543232,"n":512},{"name":"o.bias","shape":[2],"offset":543744,"n":2}],"kind":"bid","featVer":3,"val":{"loss":0.0000014287614355107858,"acc":1,"recall":1,"prec":1,"optagree":1,"mae":0.05052895613293329},"epoch":5,"tau":0.2,"marginSrc":"hints"},"off":11061252,"len":2174984},"bury":{"man":{"SD":150,"CD":69,"h1":512,"h2":256,"nout":1,"sscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214,0.03333333507180214],"cscale":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.10000000149011612,0.0833333358168602,0.0833333358168602,0.03333333507180214,0.06666667014360428,0.0833333358168602,0.0833333358168602,1,1,1],"tensors":[{"name":"e1.weight","shape":[512,150],"offset":0,"n":76800},{"name":"e1.bias","shape":[512],"offset":76800,"n":512},{"name":"e2.weight","shape":[512,512],"offset":77312,"n":262144},{"name":"e2.bias","shape":[512],"offset":339456,"n":512},{"name":"wa.weight","shape":[256,512],"offset":339968,"n":131072},{"name":"wa.bias","shape":[256],"offset":471040,"n":256},{"name":"wb.weight","shape":[256,69],"offset":471296,"n":17664},{"name":"c2.weight","shape":[256,256],"offset":488960,"n":65536},{"name":"c2.bias","shape":[256],"offset":554496,"n":256},{"name":"o.weight","shape":[1,256],"offset":554752,"n":256},{"name":"o.bias","shape":[1],"offset":555008,"n":1}],"kind":"bury","val_loss":0.018331310324107057,"val_top1":0.9937299959991999,"epoch":4,"tau":1},"off":13236236,"len":2220036},"total":15456272};
-var BELMAN={"layers":[{"name":"t1","in":91,"out":128,"w":0,"b":11648},{"name":"t2","in":128,"out":64,"w":11776,"b":19968},{"name":"m1","in":637,"out":512,"w":20032,"b":346176},{"name":"m2","in":512,"out":256,"w":346688,"b":477760},{"name":"m3","in":256,"out":216,"w":478016,"b":533312}],"SD":381,"TD":91,"POOLSC":0.125,"SSCALE":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,0.009999999776482582,0.009999999776482582,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"f32":"bel-v1.f32"}, BELBYTES=2134112;
+var BELMAN={"layers":[{"name":"t1","in":91,"out":192,"w":0,"b":17472},{"name":"t2","in":192,"out":96,"w":17664,"b":36096},{"name":"m1","in":765,"out":768,"w":36192,"b":623712},{"name":"m2","in":768,"out":384,"w":624480,"b":919392},{"name":"m3","in":384,"out":216,"w":919776,"b":1002720}],"SD":381,"TD":91,"POOLSC":0.125,"SSCALE":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0.03999999910593033,0.009999999776482582,0.009999999776482582,0.03999999910593033,1,1,1,1,1,1,1,1,1,1,1,1,1,1],"f32":"bel-v2.f32"}, BELBYTES=4011744;
 var IN_WORKER=typeof document==='undefined'&&typeof importScripts==='function';   // 收官搜索的 Worker 也加载这个文件
 var SRC=IN_WORKER?null:(document.currentScript&&document.currentScript.src);   // 必须同步取:异步回调里 currentScript 已是 null
 var st=K.newState(), P=null, warned={};
@@ -2439,8 +2442,10 @@ function aiDiscard(hand,trump,opt){
 // prepare 发出去还没回来就被问(页面等超时)→ 这一手不搜,用网络首选(不在主线程上再算一遍)。
 var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[], bel=null, belAb=null;
 var wk=null, wkReady=false, wkSeq=0, wkPend={};
-// 3 / 4 档要读牌网络;没载入(还没到 / 失败 / 没打包)就按 1 档
+// 3~5 档要读牌网络;没载入(还没到 / 失败 / 没打包)就按 1 档
 function egEff(mode){ return mode>=3&&!bel?1:mode; }
+// 手里 ≤ 几张才搜(5 档 12 张,其余 8 张;按实际生效的档位)
+function egN(mode){ return (EGS&&EGS.NOF&&EGS.NOF[egEff(mode)])||8; }
 function egSearch(mode){ mode=egEff(mode); if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode,bel:bel}); return egObj[mode]; }
 function egPinsOf(view){
   return EGS.pinsOf({declLog:view.declLog||(view.decl?[view.decl]:[]),trump:view.trump,declSeat:view.declSeat,
@@ -2456,12 +2461,12 @@ function egCompute(view,plays,mode){
   var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
   if(r.skip) return null;
   var i=P.choose(st), n=P.lastN;
-  if(!(n>1)||view.hand.length>8) return null;
+  if(!(n>1)||view.hand.length>egN(mode)) return null;
   return egSearch(mode).pick(st,P,i,n,egPinsOf(view));
 }
 function egPut(key,ent){ egCache[key]=ent; egKeys.push(key); while(egKeys.length>24) delete egCache[egKeys.shift()]; }
 function egHook(view,plays,x){
-  if(!egMode||!PR||!(x.n>1)||view.hand.length>8) return x;
+  if(!egMode||!PR||!(x.n>1)||view.hand.length>egN(egMode)) return x;
   try{
     if(egMode>=3&&!bel) stat.egBelMiss++;
     var key=egKey(view,plays), c=egCache[key], r;
@@ -2516,7 +2521,7 @@ function startWorker(ab){
 function prepare(view,plays){
   plays=plays||[];
   try{
-    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>8) return null;
+    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>egN(egMode)) return null;
     var key=egKey(view,plays), c=egCache[key];
     if(c) return c.done?null:c.pending;
     var id=++wkSeq, ent={done:false};
@@ -2533,10 +2538,10 @@ function prepare(view,plays){
 function setBel(ab){
   bel=BelNet.load({manifest:BELMAN,f32:ab}); egObj={}; stat.bel=true;
 }
-// 主线程:出牌权重就绪、引擎注册之后再不阻塞地取读牌权重;失败只记账,3 / 4 档一直按 1 档
+// 主线程:出牌权重就绪、引擎注册之后再不阻塞地取读牌权重;失败只记账,3~5 档一直按 1 档
 function loadBel(){
   if(!BELMAN) return;
-  fetch(new URL(NAME+'-bel.f32',SRC)).then(function(r){
+  fetch(new URL(NAME+'-bel.f32?n='+BELBYTES,SRC)).then(function(r){
     if(!r.ok) throw new Error('读牌权重请求失败 '+(r.status||''));
     return r.arrayBuffer();
   }).then(function(ab){
@@ -2545,7 +2550,7 @@ function loadBel(){
     if(wk){ try{ var bp=ab.slice(0); wk.postMessage({t:'bel',ab:bp},[bp]); }catch(e){ wkFail(e&&e.message||e); } }
   }).catch(function(e){
     stat.belErr=String(e&&e.message||e);
-    if(!warned['bel']){ warned['bel']=1; console.warn('[nn 引擎] 读牌网络没载入,3 / 4 档按 1 档:'+stat.belErr); }
+    if(!warned['bel']){ warned['bel']=1; console.warn('[nn 引擎] 读牌网络没载入,3~5 档按 1 档:'+stat.belErr); }
   });
 }
 // Worker 里:收权重、建网络,按请求算
@@ -2578,7 +2583,7 @@ var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coa
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
   aiDiscard:aiDiscard,
   declPre:declPre,
-  get eg(){ return egMode; }, set eg(v){ v=+v; egMode=v>=0&&v<=4?v|0:0; },
+  get eg(){ return egMode; }, set eg(v){ v=+v; egMode=v>=0&&v<=5?v|0:0; },
   prepare:prepare,
   get AIP(){ return base().AIP; },
   stat:stat};

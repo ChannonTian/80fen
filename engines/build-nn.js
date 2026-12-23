@@ -22,20 +22,21 @@
  *     p(选中那手的概率)、n(候选数)、top(前 4 手 [{cards,p}],选中的在最前)、probOf(cards)(任意一手的概率;不在候选里 → null)。
  *   · coachEval(view, plays)(v0.8.4,教练用):在「你」的座位上问网络会出哪手,结果同上;单独一份策略对象和内核状态,
  *     不动牌桌决策的随机数、不记 stat.lead / follow / fallback(另记 stat.coach / coachSkip / coachMs);重建不了或异常返回 null。
- *   · 收官搜索(v0.8.8,三件套才有):手里 ≤ 8 张、候选 > 1 时,网络前 4 个候选在 16 个按公开信息抽的世界上用同一份出牌网络推演到底,
+ *   · 收官搜索(v0.8.8,三件套才有):手里 ≤ 8 张(5 档 ≤ 12 张)、候选 > 1 时,网络前 4 个候选在 16 个按公开信息抽的世界上用同一份出牌网络推演到底,
  *     配对差 > 1 个标准误才改判(ai3/eg-search.js,与验收尺子 test/ai-h2h.js PNET …:eg= 同一份代码,随机数按局面定 → 逐手可对账)。
  *     engine.eg = 档位:0 关(= v0.8.7 行为),1 = npkw(底牌按庄家扣法 + 「没对子」),2 = 再按别家出牌似然加权,
- *     3 = bn(猜牌改用读牌网络 ai3/bel-net.js 出的落点概率),4 = bn-T0.8(读牌网络温度 0.8);默认 EG_DEFAULT。
- *   · 读牌网络(三件套 + 能找到权重才有;env BEL=<bel manifest json>,默认 ai3/out/bel/bel-v1.json,BEL=0 不带):权重(~2 MB)单独放 engines/<name>-bel.f32,
- *     manifest 内嵌在模块里。出牌权重到了引擎就绪,读牌权重在后面不阻塞地 fetch;到了才能用 3 / 4 档,没到(或 fetch 失败)时选了 3 / 4 的那一手改按 1 档(stat.egBelMiss++,
+ *     3 = bn(猜牌改用读牌网络 ai3/bel-net.js 出的落点概率),4 = bn-T0.8(读牌网络温度 0.8),
+ *     5 = bn 且手里 ≤ 12 张就搜(v0.8.10 起默认;读牌 v2 让 9~12 张猜得够准);默认 EG_DEFAULT。
+ *   · 读牌网络(三件套 + 能找到权重才有;env BEL=<bel manifest json>,默认 ai3/out/bel2/bel-v2.json(v0.8.10 起;v0.8.9 是 ai3/out/bel/bel-v1.json),BEL=0 不带):权重(v2 ~4 MB)单独放 engines/<name>-bel.f32(取时带 ?n=字节数,换权重不吃旧缓存),
+ *     manifest 内嵌在模块里。出牌权重到了引擎就绪,读牌权重在后面不阻塞地 fetch;到了才能用 3~5 档,没到(或 fetch 失败)时选了 3~5 的那一手改按 1 档(stat.egBelMiss++,
  *     失败原因记 stat.belErr,stat.bel = 是否已载入)。Worker 同样要读牌权重:init 消息里带上,晚到则补发 'bel' 消息。
  *     亮主钉牌要 view.declLog(没有就用 view.decl)和 view.levels / view.dealerKnown(没有就只钉与庄家同队的)。教练 coachEval 不搜。
  * 规则仍以页面为准:网络给的牌不合法时牌桌有 checkThrow / isLegalFollow 兜底。 */
 'use strict';
 const fs=require('fs'), path=require('path');
 const ROOT=path.join(__dirname,'..'), AI3=path.join(ROOT,'ai3');
-const EG_DEFAULT=+(process.env.EG_DEFAULT||3);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为,1 = v0.8.8,3 = v0.8.9 起;没打包读牌网络时 3 / 4 改成 1)
-const BEL_SRC=process.env.BEL===undefined?path.join(AI3,'out/bel/bel-v1.json'):(process.env.BEL==='0'?null:path.resolve(ROOT,process.env.BEL));   // 读牌网络 manifest;null / 不存在 = 不带
+const EG_DEFAULT=+(process.env.EG_DEFAULT||5);   // 收官搜索默认档位(三件套才有;0 = 关 = v0.8.7 行为,1 = v0.8.8,3 = v0.8.9,5 = v0.8.10 起;没打包读牌网络时 3~5 改成 1)
+const BEL_SRC=process.env.BEL===undefined?path.join(AI3,'out/bel2/bel-v2.json'):(process.env.BEL==='0'?null:path.resolve(ROOT,process.env.BEL));   // 读牌网络 manifest;null / 不存在 = 不带
 
 /* 三件套模式多出来的适配层(原样塞进生成物)。ES5 写法,不含反引号 / 美元花括号。 */
 const TRIPLE_CODE=String.raw`
@@ -111,8 +112,10 @@ function aiDiscard(hand,trump,opt){
 // prepare 发出去还没回来就被问(页面等超时)→ 这一手不搜,用网络首选(不在主线程上再算一遍)。
 var EGS=null, PR=null, egMode=EG_DEFAULT, egObj={}, egCache={}, egKeys=[], bel=null, belAb=null;
 var wk=null, wkReady=false, wkSeq=0, wkPend={};
-// 3 / 4 档要读牌网络;没载入(还没到 / 失败 / 没打包)就按 1 档
+// 3~5 档要读牌网络;没载入(还没到 / 失败 / 没打包)就按 1 档
 function egEff(mode){ return mode>=3&&!bel?1:mode; }
+// 手里 ≤ 几张才搜(5 档 12 张,其余 8 张;按实际生效的档位)
+function egN(mode){ return (EGS&&EGS.NOF&&EGS.NOF[egEff(mode)])||8; }
 function egSearch(mode){ mode=egEff(mode); if(!egObj[mode]) egObj[mode]=EGS.create({roll:PR,kodds:KODDS,mode:mode,bel:bel}); return egObj[mode]; }
 function egPinsOf(view){
   return EGS.pinsOf({declLog:view.declLog||(view.decl?[view.decl]:[]),trump:view.trump,declSeat:view.declSeat,
@@ -128,12 +131,12 @@ function egCompute(view,plays,mode){
   var r=VS.rebuildFromView(st,viewNoTrick(view,plays),plays,{rawLead:true});
   if(r.skip) return null;
   var i=P.choose(st), n=P.lastN;
-  if(!(n>1)||view.hand.length>8) return null;
+  if(!(n>1)||view.hand.length>egN(mode)) return null;
   return egSearch(mode).pick(st,P,i,n,egPinsOf(view));
 }
 function egPut(key,ent){ egCache[key]=ent; egKeys.push(key); while(egKeys.length>24) delete egCache[egKeys.shift()]; }
 function egHook(view,plays,x){
-  if(!egMode||!PR||!(x.n>1)||view.hand.length>8) return x;
+  if(!egMode||!PR||!(x.n>1)||view.hand.length>egN(egMode)) return x;
   try{
     if(egMode>=3&&!bel) stat.egBelMiss++;
     var key=egKey(view,plays), c=egCache[key], r;
@@ -188,7 +191,7 @@ function startWorker(ab){
 function prepare(view,plays){
   plays=plays||[];
   try{
-    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>8) return null;
+    if(!egMode||!wk||!wkReady||!view||!view.hand||view.hand.length>egN(egMode)) return null;
     var key=egKey(view,plays), c=egCache[key];
     if(c) return c.done?null:c.pending;
     var id=++wkSeq, ent={done:false};
@@ -205,10 +208,10 @@ function prepare(view,plays){
 function setBel(ab){
   bel=BelNet.load({manifest:BELMAN,f32:ab}); egObj={}; stat.bel=true;
 }
-// 主线程:出牌权重就绪、引擎注册之后再不阻塞地取读牌权重;失败只记账,3 / 4 档一直按 1 档
+// 主线程:出牌权重就绪、引擎注册之后再不阻塞地取读牌权重;失败只记账,3~5 档一直按 1 档
 function loadBel(){
   if(!BELMAN) return;
-  fetch(new URL(NAME+'-bel.f32',SRC)).then(function(r){
+  fetch(new URL(NAME+'-bel.f32?n='+BELBYTES,SRC)).then(function(r){
     if(!r.ok) throw new Error('读牌权重请求失败 '+(r.status||''));
     return r.arrayBuffer();
   }).then(function(ab){
@@ -217,7 +220,7 @@ function loadBel(){
     if(wk){ try{ var bp=ab.slice(0); wk.postMessage({t:'bel',ab:bp},[bp]); }catch(e){ wkFail(e&&e.message||e); } }
   }).catch(function(e){
     stat.belErr=String(e&&e.message||e);
-    if(!warned['bel']){ warned['bel']=1; console.warn('[nn 引擎] 读牌网络没载入,3 / 4 档按 1 档:'+stat.belErr); }
+    if(!warned['bel']){ warned['bel']=1; console.warn('[nn 引擎] 读牌网络没载入,3~5 档按 1 档:'+stat.belErr); }
   });
 }
 // Worker 里:收权重、建网络,按请求算
@@ -414,7 +417,7 @@ function coachEval(view,plays){
 var engine={ver:NAME,aiChooseLead:aiChooseLead,aiChooseFollow:aiChooseFollow,coachEval:coachEval,
   aiDeclDecide:function(){ var b=base(); return b.aiDeclDecide.apply(b,arguments); },
   scoreDeclOption:function(){ var b=base(); return b.scoreDeclOption.apply(b,arguments); },
-  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,\n  get eg(){ return egMode; }, set eg(v){ v=+v; egMode=v>=0&&v<=4?v|0:0; },\n  prepare:prepare,':''}
+  aiDiscard:${T3?'aiDiscard':"function(){ var b=base(); return b.aiDiscard.apply(b,arguments); }"},${T3?'\n  declPre:declPre,\n  get eg(){ return egMode; }, set eg(v){ v=+v; egMode=v>=0&&v<=5?v|0:0; },\n  prepare:prepare,':''}
   get AIP(){ return base().AIP; },
   stat:stat};
 

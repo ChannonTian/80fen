@@ -15,7 +15,7 @@
  * v0.8.8 起模块带收官搜索(engine.eg,默认开):EG=0(默认)先把它关掉 = v0.8.7 行为的零点对照;EG=1|2 两边都开同一档
  * (参照 = pnet-hook 的 :eg=,真手牌内核状态上同一份 ai3/eg-search.js),view 带 declLog / levels / dealerKnown(同页面 viewFor),
  * 逐手比;被搜索改判的那手 top[0] = 改判后的牌、其余仍按概率降序,教练(不搜)只和没改判的比。
- * v0.8.9 起 EG=3|4 = 读牌网络猜牌(bn / bn-T0.8):模块的读牌权重 engines/<名>-bel.f32 同主权重一样走 fake fetch,参照 = pnet-hook 的 :eg=3|4(BELNET 默认 ai3/out/bel/bel-v1.json);读牌权重没载入或搜索时退回 1 档(stat.egBelMiss)都算失败。
+ * v0.8.9 起 EG=3|4 = 读牌网络猜牌(bn / bn-T0.8),v0.8.10 起 EG=5 = bn 且 ≤ 12 张就搜(要 BELNET=ai3/out/bel2/bel-v2.json,和模块打包的权重一致):模块的读牌权重 engines/<名>-bel.f32 同主权重一样走 fake fetch,参照 = pnet-hook 的 :eg=3|4(BELNET 默认 ai3/out/bel/bel-v1.json);读牌权重没载入或搜索时退回 1 档(stat.egBelMiss)都算失败。
  * WORKER=1(配 EG):假 Worker —— 另开一个 vm 按 Worker 的样子(没有 document、有 importScripts / self.postMessage)再加载同一个模块文件,
  * 消息过 structuredClone、异步投递;每个决策前像页面那样先 await prepare(view, plays),再 aiChoose…(应当全部命中 Worker 的结果)。 */
 'use strict';
