@@ -8,6 +8,12 @@
 
 ## 〇、接手速览(按日期,最新的在最上面)
 
+> **12-23 下午:产品方说「好」(验收 v2 + ≤ 12 张,过了出测试版 v0.8.10)。在做:**
+> · **5 档** = bn 且手里 ≤ 12 张就搜(`ai3/eg-search.js` NOF);`engines/build-nn.js` 三处写死的 8 张改成 egN(档位),读牌权重默认 `ai3/out/bel2/bel-v2.json`(取时带 `?n=字节数`),`EG_DEFAULT` 5;`engines/nn-rl3-bel.f32` 换成 v2(4.0 MB),`nn-rl3.f32` 不变。已提交 702aedf。
+> · **对账(BELNET=ai3/out/bel2/bel-v2.json):** EG=5 10 局(搜 265 步)/ EG=5 WORKER=1 6 局 / EG=5 MIX=1 6 局 / EG=3 6 局 / EG=1 8 局 / EG=0 30 局,全部 0 不一致。Node 里和验收抢 CPU 时 5 档平均 1.1~1.2 秒 / 步、最长 4.3 秒(空闲时 eval-egsearch 量的是 0.82 秒)—— 浏览器里要实测。
+> · **验收在跑:** `ACC=5 BELNET=ai3/out/bel2/bel-v2.json bash ai3/rl/run-eg-accept.sh`,和 EG3(v0.8.9)逐种子配对。12-23 中午断过一次电:v0.7.67 的 7 段各跑了约 185/350;run-eg-accept.sh 改成逐种子续跑(`.r<k>.jsonl`;核过续跑的种子和原来逐局一样)。汇总:`node ai3/rl/h2h-diff.js "$(ls ai3/out/eg-h2h/EG3-v0.7.67-*.jsonl|paste -sd, -)" "$(ls ai3/out/eg-h2h/EG5-v0.7.67-*.jsonl|paste -sd, -)"`(历史版同理)。**中途(1312 对,v0.7.67):EG5 − EG3 = +0.79 ±0.48 分 / +0.024 ±0.010 级。**
+> · **还要做:** 验收跑完 → 页面 v0.8.10(versionTag、注释、设置里「约 17 MB」→ 约 19 MB)→ 三个浏览器测试(nn-engine-e2e 已改成断言 5 档、掐读牌权重的路由带 `*`)→ 文档 → check-sync --full → PR。`test/ai-h2h.js` / `ai3/pnet-hook.js` 的 BELNET 默认还是 v1(验收期间没动,出版本时改成 v2)。
+
 > **12-23:读牌 v2 整局对照跑完 —— 读牌 v2 单独只 +0.31 ±0.26(不显著),但它让放宽到 12 张值钱了:v2 + ≤ 12 张比现测试版(v1 + ≤ 8 张)+1.57 ±0.31 分 / +0.029 ±0.007 级。停下等产品方定是否验收、进测试版。**
 > · eval-egsearch 对 c0773,同一批 2000 个种子(160000000 起),不搜索那遍各组逐局一致;「搜索 − 不搜索」= 收官搜索本身每局多赢:
 >   | 组 | 搜索每局多赢 | Node 每步 | 改判率 |
