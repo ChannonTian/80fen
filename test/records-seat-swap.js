@@ -116,8 +116,11 @@ function seatEngines(r,V){
   if(!NNREC) return [V,V,V,V];
   NNW.__CUR_ENGINE=V;
   const e=r.engines||[];
+  if(SEATMOD['nn-rl3']) SEATMOD['nn-rl3'].eg=NN3_EG[(String(r.version).match(/v\d+\.\d+\.\d+/)||[''])[0]]||0;
   return [0,1,2,3].map(s=>{ const k=e[s]||'latest'; if(k==='latest') return V; if(!SEATMOD[k]) throw new Error('座位引擎无法复现:'+k); return SEATMOD[k]; });
 }
+/* nn-rl3 座位的收官搜索档位按记录版本(v0.8.7 没有;v0.8.9 当时是读牌 v1,这里用的是现模块里的 v2,差一点) */
+const NN3_EG={'v0.8.7':0,'v0.8.8':1,'v0.8.9':3,'v0.8.10':5};
 const kindOf=(r,s)=>(r.engines&&r.engines[s])||'latest';
 const eraOf=r=>{ const ks=[1,2,3].map(s=>kindOf(r,s)); return ks.some(k=>k.startsWith('nn-'))?'net':ks.every(k=>k==='latest')?'engine':'hist'; };
 let CUR=null;
@@ -224,7 +227,8 @@ function mkView(r,seat,st,plays){
   const log=declLogOf(r), last=log.length?log[log.length-1]:null;
   return {seat,hand:st.hands[seat],trump:r.trump,declSeat:r.declSeat,
     history:[...st.history,...plays],buriedKnown:seat===r.declSeat?st.buried:[],
-    decl:last?{seat:last.seat,suit:last.suit,strength:last.strength}:null,declLog:log,humanSeat:r.human};
+    decl:last?{seat:last.seat,suit:last.suit,strength:last.strength}:null,declLog:log,humanSeat:r.human,
+    ...(NNREC?{levels:r.levelsBefore,dealerKnown:r.dealer>=0}:{})};   // --nnrec:同浏览器 viewFor(nn 引擎收官搜索钉亮过的级牌要用)
 }
 /* 和界面一样的出牌调度:引擎给牌,不合法就换成 genFollow / checkThrow 的兜底 */
 function decide(eng, r, st, seat, plays){
@@ -255,6 +259,7 @@ function playOut(r, st, engOf, netSeat){
   const R=getCur(), T=r.trump, D=r.declSeat;
   let {leader,defPts,lastWinner,lastLeadSize}=st;
   const NET=HOOK&&netSeat!=null; if(NET) HOOK.begin(st.hands,st.buried,T,D);
+  if(NET&&HOOK.egs) HOOK.setPins(require('../ai3/eg-search.js').pinsOf({declLog:declLogOf(r),trump:T,declSeat:D,levels:r.levelsBefore,dealerKnown:r.dealer>=0}));   // 人位网络的收官搜索:同 ai-h2h,亮过的级牌钉在亮主者手里
   while(st.hands.some(h=>h.length)){
     const plays=[];
     for(let i=0;i<4;i++){
