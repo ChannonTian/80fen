@@ -1,7 +1,7 @@
 /* ai3/rl/eval-guess.js —— 收官猜牌的逐决策尺子:同一批决策点上比几种「猜牌」(抽世界)办法,按偷看真牌的推演打分。
  *   node ai3/rl/eval-guess.js --new=<三件套> --old=<三件套> --seed0=170000000 --n=500 --N=8 --K=4 --W=16 --z=1 --V=base,np,kw,npkw --out=<x.jsonl>
  * 新方对旧方、换座位两局,全程不搜索(网络 argmax 打完,轨迹与 eval-egsearch 的「不搜索」一致)。
- * 新方座位每个「手里 ≤ N 张、候选 > 1」的决策点:取网络前 K 个候选,
+ * 新方座位每个「手里 ≤ N 张(且 ≥ --Nmin,默认 0)、候选 > 1」的决策点:取网络前 K 个候选,
  *   真值 uo[c] = 候选 c 在真实四家牌 + 真底上用推演网络 argmax 打完的结果(本队得分、净升级);
  *   每种猜牌办法 v 照 eval-egsearch 的真搜索规则(同一批世界种子)选出 b_v,记 uo[b_v] − uo[0](这次改判按真值赚了多少)。
  *   另记猜牌本身的准头:acc = 抽出的世界里放对位置的牌占比;kpe = |抽出的底分 − 真底分|(自己不是庄家时)。
@@ -16,7 +16,7 @@ const fs=require('fs'), path=require('path');
 const X=require('./lib3.js'), {L,K}=X;
 const arg=(k,d)=>{ const a=process.argv.find(x=>x.startsWith('--'+k+'=')); return a?a.slice(k.length+3):d; };
 const NEWD=path.resolve(arg('new')), OLDD=path.resolve(arg('old')), S0=+arg('seed0','170000000'), N=+arg('n','100');
-const EGN=+arg('N','8'), KC=+arg('K','4'), OUT=arg('out',''), RB=arg('rb','mix'), NW=+arg('W','16'), Z=+arg('z','1');
+const EGN=+arg('N','8'), NMIN=+arg('Nmin','0'), KC=+arg('K','4'), OUT=arg('out',''), RB=arg('rb','mix'), NW=+arg('W','16'), Z=+arg('z','1');
 const VN=arg('V','base,np,kw,npkw').split(','), ACCONLY=arg('acconly','0')==='1';
 const KODDS=JSON.parse(fs.readFileSync(path.join(__dirname,'..','kitty-odds.json'),'utf8')).odds;
 const BS=require('../bury-search.js');
@@ -56,7 +56,7 @@ function playOne(op,nt,row){
     const seat=st.cur, pol=roles[seat];
     const n=L.evalPolicy(pol,st);
     let i=n>1?L.argmax(pol.sc,n):0, buf=pol.buf, pos=K.pos[i];
-    if((seat&1)===nt&&n>1&&st.hn[seat]<=EGN){
+    if((seat&1)===nt&&n>1&&st.hn[seat]<=EGN&&st.hn[seat]>=NMIN){
       const ord=[]; for(let j=0;j<n;j++) ord.push(j);
       ord.sort((a,b)=>pol.sc[b]-pol.sc[a]||a-b);
       const cands=ord.slice(0,KC).map(j=>{ const p=K.pos[j], ln=pol.buf[p]; return pol.buf.slice(p,p+1+ln); });

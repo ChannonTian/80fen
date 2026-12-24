@@ -1,5 +1,6 @@
 /* ai3/bel-net.js —— 读牌网络的 JS 前向(权重由 ai3/rl/bel-train.py 导出:bel-v1.json + bel-v1.f32)。
  *   const net=require('./bel-net.js').load('ai3/out/bel/bel-v1.json');
+ *   层宽从清单里读(v1:token 128→64,静态 512→256;v2 更宽也是同一套层名)
  *   net.probs(st,me,pins,W,tau)   // W = 已 prep(st,me,pins,{nopair:true}) 的 eg-worlds;返回 Float32Array(216),下标 牌种*4+位置(下家 / 对家 / 上家 / 底)
  *                                 // = 一张该牌落在该位置的概率(掩码 softmax,温度 tau);给 eg-worlds 的 opt.bel 用
  *   net.logits(stat,meta,cards,nTok,me) // 底层:已展平的特征 → 54×4 logits(规范牌槽),对拍用
@@ -18,10 +19,11 @@ function load(src){
   L.t1.wt=tr(L.t1); L.m1.wt=tr(L.m1);
   if(man.SD!==BF.SD||man.TD!==BF.TD) throw new Error('bel-net: 权重与 bel-feat 布局不一致');
   const TD=BF.TD, SD=BF.SD, SS=Float32Array.from(man.SSCALE), PS=man.POOLSC;
-  const x=new Float32Array(TD), h1=new Float32Array(L.t1.out), h2=new Float32Array(64), pool=new Float32Array(256), z=new Float32Array(256+SD), a1=new Float32Array(L.m1.out), a2=new Float32Array(L.m2.out), lg=new Float32Array(216);
+  if(L.t1.in!==TD||L.m1.in!==4*L.t2.out+SD) throw new Error('bel-net: 层宽对不上');
+  const x=new Float32Array(TD), h1=new Float32Array(L.t1.out), E2=L.t2.out, NP=4*E2, h2=new Float32Array(E2), pool=new Float32Array(NP), z=new Float32Array(NP+SD), a1=new Float32Array(L.m1.out), a2=new Float32Array(L.m2.out), lg=new Float32Array(216);
   function dense(l,inp,out){                                // out = relu?(W inp + b),W 行主 [out][in]
     const n=l.in, no=l.out, w=l.w;
-    for(let o=0;o<no;o++){ let s=l.b[o]; const r=o*n; for(let i=0;i<n;i++) s+=w[r+i]*inp[i]; out[o]=s; }
+    for(let o=0;o<no;o++){ let s=l.b[o]; const r=o*n; for(let i=0;i<n;i++) s+=w[r+i]*inp[i]; out[o]=s; }   // 求和顺序别改(要和 v1 逐位一致)
   }
   function sparse(l,inp,n,out){                              // 输入稀疏:只累加非零
     const no=l.out, wt=l.wt; for(let o=0;o<no;o++) out[o]=l.b[o];
@@ -35,12 +37,12 @@ function load(src){
       for(let i=0;i<nTok;i++){
         const o=i*BF.TOKB; BF.expandToken(meta,o,cards,co,me,x,0); co+=meta[o+BF.M.NC];
         sparse(L.t1,x,TD,h1); relu(h1,L.t1.out);
-        dense(L.t2,h1,h2); relu(h2,64);
-        const rel=(meta[o+BF.M.SEAT]-me)&3, po=rel*64; for(let k=0;k<64;k++) pool[po+k]+=h2[k];
+        dense(L.t2,h1,h2); relu(h2,E2);
+        const rel=(meta[o+BF.M.SEAT]-me)&3, po=rel*E2; for(let k=0;k<E2;k++) pool[po+k]+=h2[k];
       }
       for(let k=0;k<SD;k++) z[k]=stat[k]*SS[k];
-      for(let k=0;k<256;k++) z[SD+k]=pool[k]*PS;
-      sparse(L.m1,z,256+SD,a1); relu(a1,L.m1.out);
+      for(let k=0;k<NP;k++) z[SD+k]=pool[k]*PS;
+      sparse(L.m1,z,NP+SD,a1); relu(a1,L.m1.out);
       dense(L.m2,a1,a2); relu(a2,L.m2.out);
       dense(L.m3,a2,lg);
       return lg;

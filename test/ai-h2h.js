@@ -51,10 +51,10 @@ if(process.env.PNET){
   if(fl.includes('agree')) AGREE={};
   if(fl.includes('early')) EARLY=12;        // :early 只在手牌 > 12 张时用网络,≤ 12 张交还引擎(带搜索)
   const fe=fl.find(f=>/^early=\d+$/.test(f)); if(fe) EARLY=+fe.slice(6);   // :early=N 手牌 ≤ N 张交还引擎
-  /* :eg=1|2 收官搜索(ai3/eg-search.js,与测试版 nn 引擎同一份):手里 ≤ 8 张时在 16 个按公开信息抽的世界上推演网络前 4 个候选;
-   * 1 = npkw,2 = npkw + 别家出牌似然 β0.1,3 / 4 = 猜牌用读牌网络(权重取 BELNET,默认 ai3/out/bel/bel-v1.json)/ 温度 0.8。推演用同一份权重的独立策略对象。 */
+  /* :eg=1|2 收官搜索(ai3/eg-search.js,与测试版 nn 引擎同一份):手里 ≤ 8 张(5 档 ≤ 12 张)时在 16 个按公开信息抽的世界上推演网络前 4 个候选;
+   * 1 = npkw,2 = npkw + 别家出牌似然 β0.1,3 / 4 = 猜牌用读牌网络(权重取 BELNET,默认 ai3/out/bel2/bel-v2.json;v0.8.9 用的是 ai3/out/bel/bel-v1.json)/ 温度 0.8,5 = 3 且手里 ≤ 12 张就搜(v0.8.10 默认)。推演用同一份权重的独立策略对象。 */
   const fg=fl.find(f=>/^eg=\d$/.test(f));
-  if(fg) EGS=require('../ai3/eg-search.js').create({bel:+fg.slice(3)>=3?require('../ai3/bel-net.js').load(require('path').resolve(process.env.BELNET||require('path').join(__dirname,'..','ai3','out','bel','bel-v1.json'))):null,roll:new (require('../ai3/policy.js'))(NETP.net,KERN.makeRng(1)),
+  if(fg) EGS=require('../ai3/eg-search.js').create({bel:+fg.slice(3)>=3?require('../ai3/bel-net.js').load(require('path').resolve(process.env.BELNET||require('path').join(__dirname,'..','ai3','out','bel2','bel-v2.json'))):null,roll:new (require('../ai3/policy.js'))(NETP.net,KERN.makeRng(1)),
     kodds:JSON.parse(require('fs').readFileSync(require('path').join(__dirname,'..','ai3','kitty-odds.json'),'utf8')).odds,mode:+fg.slice(3)});
 }
 const KBUF=new Uint8Array(64);

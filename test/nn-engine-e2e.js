@@ -8,7 +8,7 @@
  *   牌谱的 engines 记成 nn-rl3、亮主网络真前向 bidNet > 0、扣底网络 bury > 0(托管四家都是 AI,总有网络扣底)、
  *   亮主 / 扣底 / 出牌的降级都是 0、没有 pageerror / console 报错、每局都走到结算。
  *   v0.8.8 起还查收官搜索:默认档位开着、Worker 起来了(egWorkerErr 为空)、有搜索结果来自 Worker、搜索出错 0。
- *   v0.8.9 起默认档 3(读牌网络猜牌):读牌权重载入(bel)、没有 belErr、没有一手退回 1 档(egBelMiss 0)。
+ *   v0.8.9 起默认档 3(读牌网络猜牌),v0.8.10 起默认档 5(读牌 v2、≤ 12 张就搜):读牌权重载入(bel)、没有 belErr、没有一手退回 1 档(egBelMiss 0)。
  *   (页面计时器压缩 8 倍,等 Worker 的上限 6 秒也跟着变成 0.75 秒,机器忙时有几手等不到 → egLate,只打印不判失败。)
  * 用例 2:把 nn-rl3.f32 的请求掐掉 → 应当弹「加载失败」提示、各座位的亮主 / 扣底 / 出牌都按内置引擎照常打完一局、没有 pageerror。
  * 用例 2b:只掐掉 nn-rl3-bel.f32 → 引擎照常注册、收官搜索退回 1 档照样搜(belErr 有值、egBelMiss > 0、出错 0)、打完一局没有 pageerror。
@@ -48,7 +48,7 @@ async function open(browser,base,w,h,opt,blockWeights,engVer,blockBel){
   const ctx=await browser.newContext({viewport:{width:w,height:h},...opt});
   await ctx.route('https://script.google.com/**',q=>q.abort());          // 牌谱上传:必须掐掉
   if(blockWeights) await ctx.route('**/engines/'+ENG+'.f32',q=>q.abort());
-  if(blockBel) await ctx.route('**/engines/'+ENG+'-bel.f32',q=>q.abort());
+  if(blockBel) await ctx.route('**/engines/'+ENG+'-bel.f32*',q=>q.abort());   // 带 ?n=字节数
   const p=await ctx.newPage(), errors=[], consoleErrs=[];
   p.on('pageerror',e=>errors.push(e.message));
   p.on('console',m=>{ if(m.type()==='error'&&!/script\.google\.com/.test(m.location().url||'')&&!(blockWeights&&/nn-rl3\.f32/.test(m.location().url||''))&&!(blockBel&&/nn-rl3-bel\.f32/.test(m.location().url||''))) consoleErrs.push(m.text()); });
@@ -114,7 +114,7 @@ const ok=(c,msg)=>{ console.log((c?'  通过 ':'  失败 ')+msg); if(!c) fails.p
         ok(st.buryFallback===0,`扣底降级 buryFallback ${st.buryFallback}`);
         ok(st.egMode>=1&&st.egWorkerErr==null&&st.egWorker>0&&st.egFail===0,
           `收官搜索 档 ${st.egMode}:Worker ${st.egWorkerErr==null?'正常':'失败 '+st.egWorkerErr},搜 ${st.eg} 步(来自 Worker ${st.egWorker}),改判 ${st.egChg},出错 ${st.egFail},等不到 ${st.egLate};平均 ${(st.egMs/Math.max(1,st.eg)).toFixed(0)} ms/步,最长 ${st.egMaxMs.toFixed(0)} ms`);
-        ok(st.egMode===3&&st.bel&&st.belErr==null&&st.egBelMiss===0,`读牌网络:档 ${st.egMode},载入 ${st.bel},出错 ${st.belErr},退回 1 档 ${st.egBelMiss} 手`);
+        ok(st.egMode===5&&st.bel&&st.belErr==null&&st.egBelMiss===0,`读牌网络:档 ${st.egMode},载入 ${st.bel},出错 ${st.belErr},退回 1 档 ${st.egBelMiss} 手`);
         const recEng=await p.evaluate(()=>window.__G().engines);
         ok(JSON.stringify(recEng)===JSON.stringify([ENG,ENG,ENG,ENG]),`牌谱 engines 记成 ${JSON.stringify(recEng)}`);
         console.log(`  浏览器内 declPre ${(st.bidMs/Math.max(1,st.bid)).toFixed(3)} ms/次(${st.bid} 次,真前向 ${st.bidNet}),aiDiscard ${(st.buryMs/Math.max(1,st.bury)).toFixed(2)} ms/次(${st.bury} 次)`);

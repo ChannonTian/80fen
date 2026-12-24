@@ -539,7 +539,7 @@ function agreeRecord(r){
 }
 /* 被 require(如 human-fit-data.js)时只导出局面还原工具,不跑主程序 */
 if(require.main!==module&&!process.env.SEATSWAP_WORKER){
-  module.exports={loadSrc,blockOf,verify,stateOf,stateAt,mkView,applyRules,getCur,code,sortKey,mkCard,humanShare,EXTRA_ENG,HTML};
+  module.exports={loadSrc,blockOf,verify,stateOf,stateAt,mkView,applyRules,getCur,code,sortKey,mkCard,humanShare,EXTRA_ENG,HTML,initEngines,seatEngines,decide};
   return;
 }
 /* ---------------- 工人进程 ---------------- */

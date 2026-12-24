@@ -1,9 +1,9 @@
 /* 读牌网络读真人准不准 —— 真人牌谱上的猜牌准头(读牌网络是从网络自己的打法学的,换成真人打法打多少折扣)。
  *
- *   node test/records-belief.js <牌谱.jsonl> [--V=npkw,bn] [--N=8] [--W=16] [--minh=0.8] [--bel=ai3/out/bel/bel-v1.json] [--shard=i/n] [--out=x.jsonl]
+ *   node test/records-belief.js <牌谱.jsonl> [--V=npkw,bn] [--N=8] [--Nmin=2] [--W=16] [--minh=0.8] [--bel=ai3/out/bel/bel-v1.json] [--shard=i/n] [--out=x.jsonl]
  *   node test/records-belief.js --sum <x.jsonl>...          汇总(按局自助法给标准误)
  *
- * 照记录原样重放每一局(不换任何一手),在三家 AI(座位 1 / 2 / 3)每次轮到出牌、自己手里 ≤ N 张时,用只看公开信息的办法抽 W 个世界,
+ * 照记录原样重放每一局(不换任何一手),在三家 AI(座位 1 / 2 / 3)每次轮到出牌、自己手里 Nmin ~ N 张时,用只看公开信息的办法抽 W 个世界,
  *   和真实四家牌比:放对位置的牌占比,分「真人那家」「别的 AI 两家」「底」三份记(同一决策点上比,口径同 ai3/rl/eval-guess.js 的 acc)。
  *   只有 1 张牌型可出的点也算(这里量的是读牌,不是选牌)。
  * 取局:打完、非重打、非自动测试局(records-filter)、人那一座自己出的手(by = h)占 ≥ minh —— 托管局里「真人」其实是 AI。
@@ -37,7 +37,7 @@ const {isTestGame}=require('./records-filter.js');
 const K=require('../ai3/kernel.js'), ES=require('../ai3/eg-search.js'), {typeOf,tsOf}=require('../ai3/view-state.js');
 const KODDS=JSON.parse(fs.readFileSync(path.join(ROOT,'ai3/kitty-odds.json'),'utf8')).odds;
 const BEL=require('../ai3/bel-net.js').load(path.resolve(ROOT,opt('bel','ai3/out/bel/bel-v1.json')));
-const NMAX=+opt('N','8'), NW=+opt('W','16'), MINH=+opt('minh','0.8'), VN=opt('V','npkw,bn').split(','), OUT=opt('out','');
+const NMAX=+opt('N','8'), NMIN=+opt('Nmin','2'), NW=+opt('W','16'), MINH=+opt('minh','0.8'), VN=opt('V','npkw,bn').split(','), OUT=opt('out','');
 const [SI,SN]=opt('shard','0/1').split('/').map(Number);
 const PS=require('../ai3/eg-pimc.js').create({L:ES.L,K,roll:null,buryNet:null,W:NW,z:1,kodds:KODDS,bel:BEL}), WS=PS.WS;
 const VOPT={}; for(const v of VN) VOPT[v]=PS.parse(v);
@@ -61,7 +61,7 @@ function oneGame(r){
   for(const t of r.tricks) for(let i=0;i<4;i++){
     const p=t.plays[i], me=p.seat;
     if(ST.cur!==me) return bump('出牌顺序对不上');
-    if(me!==hum&&ST.hn[me]<=NMAX&&ST.hn[me]>1){
+    if(me!==hum&&ST.hn[me]<=NMAX&&ST.hn[me]>=NMIN){
       const rs=(ES.seedOf(ST,me)+dec++)&0x7fffffff;
       for(const v of VN){
         const o=row.v[v];

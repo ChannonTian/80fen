@@ -831,7 +831,7 @@ body.m-l #side,body.m-w #side{left:auto;top:0;height:100dvh;width:min(440px,max(
 <div id="setOverlay"><div class="panel" id="setContent"></div></div>
 <div id="tests"></div>
 <div id="app" hidden></div>
-<div id="versionTag">六六八十分 v0.8.9(测试版)</div>
+<div id="versionTag">六六八十分 v0.8.10(测试版)</div>
 
 
 <script>
@@ -8302,7 +8302,8 @@ const ENGINE_PICKER=(()=>{ const f=(String(typeof location!=='undefined'?locatio
  * 亮主 / 扣底 / 出牌接口与 nn-rl2 完全相同;存档里手选 / 记着 'nn-rl2'(已撤)的,和 'nn-rl1' 一样不在 ENGINE_VERSIONS 里,回落到 '' = 默认。
  * v0.8.8 起 nn-rl3 模块带收官搜索:手里 ≤ 8 张时,网络前 4 手在 16 个按公开信息抽的世界上推演到底,配对差显著才改判
  * (engines/build-nn.js egHook;在 Web Worker 里算,step() 排 AI 时先 aiPrepare、到点后 afterPrep 等它,见出牌循环)。
- * v0.8.9 起收官搜索猜牌用读牌网络(engines/nn-rl3-bel.f32,约 2 MB,引擎就绪后再不阻塞地取;没取到就按 v0.8.8 的办法猜)。
+ * v0.8.9 起收官搜索猜牌用读牌网络(engines/nn-rl3-bel.f32,引擎就绪后再不阻塞地取;没取到就按 v0.8.8 的办法猜)。
+ * v0.8.10 起读牌网络换成 v2(约 4 MB,30 万局混合打法训练),收官搜索从手里 ≤ 8 张放宽到 ≤ 12 张(engines/build-nn.js 5 档)。
  * 不分测试版 / 正式版:晋级是整份复制,正式版(没有选引擎的设置)也就跟着默认用网络。 */
 const DEFAULT_ENGINE='nn-rl3';
 const ENGINE_VERSIONS=ENGINE_PICKER?['v0.7.67','v0.7.0','v0.5.7']:[];   // 可选的历史版本;'' = 默认引擎;正式版为空 → 各座位都是默认
@@ -8430,7 +8431,7 @@ function openSettings(){
     [1,2,3,0].map(s=>`<div class="setRow"><label>${SEAT_NAME[s]}${s===HUMAN?'(托管时)':''}</label>
        <select id="stEng${s}"><option value="">默认:策略网络</option>${ENGINE_VERSIONS.map(v=>`<option value="${v}">${ENGINE_LABEL[v]||v}</option>`).join('')}</select></div>`).join('')+
     `<div class="setHint">每家可以单独换成历史版本的 AI,对比不同版本怎么打;你这一家的版本在开托管时生效。`+
-    `默认 = 策略网络 nn-rl3:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络,出牌网络还会读一组由公开信息推出的牌分布;收官手里 ≤ 8 张时,还会从每家出过的牌猜别家手里剩什么(读牌网络)、把几种出法推演到底再定),不给出牌理由;第一次打开要下载约 17 MB,下完之前按内置引擎出。`+
+    `默认 = 策略网络 nn-rl3:亮主 / 扣底 / 出牌都由网络决定(自对弈 + 联合训练出来的三个网络,出牌网络还会读一组由公开信息推出的牌分布;收官手里 ≤ 12 张时,还会从每家出过的牌猜别家手里剩什么(读牌网络)、把几种出法推演到底再定),不给出牌理由;第一次打开要下载约 19 MB,下完之前按内置引擎出。`+
     `低分造反和规则判定仍按内置引擎(v0.7.67 的手写引擎);教练推荐网络会出的那手(你这一家选了历史版本、或网络还没下完时按内置引擎),理由和「约亏几分」仍按内置引擎算。v0.7.67 = 上一版手写引擎;v0.7.0 = 0.7 系列第一版(加了收官蒙特卡洛,比 v0.5.7 强约 5.6 分/局);`+
     `v0.5.7 = 0.5 系列最后一版(0.6.x 当年没有单独存下来)。</div>`+
     `<div class="setHint" id="stEngHint"></div>`:'')+
