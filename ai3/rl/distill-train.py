@@ -24,11 +24,13 @@ a = ap.parse_args()
 
 def load(d, maxn=0):
     fs = sorted(glob.glob(os.path.join(d, 'd*.bin'))); assert fs, '没有数据 ' + d
-    J = json.load(open(fs[0][:-4] + '.json')); parts = []; n = 0
+    J = json.load(open(fs[0][:-4] + '.json')); RB = J['RB']; n = 0; use = []
     for f in fs:
-        parts.append(np.fromfile(f, np.uint8).reshape(-1, J['RB'])); n += len(parts[-1])
+        use.append(f); n += os.path.getsize(f) // RB
         if maxn and n >= maxn: break
-    b = np.concatenate(parts); K, H, SD, CD = J['KC'], J['HB'], J['SDP'], J['CD']; o = H + 8 * K
+    b = np.empty((n, RB), np.uint8); i = 0                       # 一次分好,不在内存里存两份
+    for f in use: q = np.fromfile(f, np.uint8).reshape(-1, RB); b[i:i + len(q)] = q; i += len(q)
+    K, H, SD, CD = J['KC'], J['HB'], J['SDP'], J['CD']; o = H + 8 * K
     f4 = lambda x, y: b[:, x:y].copy().view('<f4')
     return {'b': b, 'o': o, 'K': K, 'SD': SD, 'CD': CD, 'seed': b[:, :4].copy().view('<i4')[:, 0], 'nc': b[:, 4], 'hn': b[:, 5], 'seat': b[:, 6], 'lead': b[:, 7], 'kind': b[:, 8],
             'te': b[:, 9].view(np.int8), 'm': b[:, 10].astype(np.int64), 'sc': f4(H, H + 4 * K), 'u': f4(H + 4 * K, H + 8 * K)}
@@ -52,7 +54,7 @@ def gain(D, idx, ch):
     """每个决策的平均多赚(效用)± 按局聚类标准误;另给改判率、每局每队多赚"""
     r = np.arange(len(idx)); g = D['u'][idx][r, ch] - D['u'][idx][:, 0]
     _, inv = np.unique(D['seed'][idx], return_inverse=True); t = np.bincount(inv, g); c = np.bincount(inv); m = g.mean()
-    se = np.sqrt(((t - m * c) ** 2).sum()) / len(g); return m, se, float((ch != 0).mean())
+    se = np.sqrt(((t - m * c) ** 2).sum()) / len(g); return float(m), float(se), float((ch != 0).mean())
 def show(name, g): print(f'  {name:<28} {g[0]*1000:+7.2f} ±{g[1]*1000:.2f} 毫效用/决策  改判 {100*g[2]:.1f}%', flush=True)
 def report(D, idx, extra=()):
     U = np.where(np.arange(D['K']) < D['m'][idx][:, None], D['u'][idx], -9e9)
