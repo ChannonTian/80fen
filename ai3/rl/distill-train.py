@@ -20,6 +20,7 @@ ap.add_argument('--data', default='ai3/out/distill/train'); ap.add_argument('--t
 ap.add_argument('--init', default='ai3/out/rl4p/ckpt/c0807/play'); ap.add_argument('--mode', default='adv'); ap.add_argument('--lr', type=float, default=1e-4)
 ap.add_argument('--epochs', type=int, default=6); ap.add_argument('--bs', type=int, default=2048); ap.add_argument('--wd', type=float, default=1e-4)
 ap.add_argument('--T', type=float, default=3.0); ap.add_argument('--beta', type=float, default=0.05); ap.add_argument('--maxn', type=int, default=0); ap.add_argument('--w', default='')
+ap.add_argument('--inject', type=float, default=0, help='对照:往标签里埋一个学得到的信号(c0773 的网络身子 + 随机输出头,按标准差 × 这个数),看训练能不能在真实噪声里找回来')
 a = ap.parse_args()
 
 def load(d, maxn=0):
@@ -61,6 +62,16 @@ def report(D, idx, extra=()):
     if (D['te'][idx] >= 0).all(): show('老师(现测试版搜索)', gain(D, idx, D['te'][idx].astype(np.int64)))
     show('偷看上限', gain(D, idx, U.argmax(1)))
     for n, ch in extra: show(n, gain(D, idx, ch))
+def inject(D):
+    """给每个候选的 u 加上 a.inject × 标准化后的隐藏函数;返回「直接照隐藏函数选」的牌(lam 逐个试,取最好)当上限"""
+    h, _ = R.load_net('ai3/out/rl3/ckpt/c0773/play'); g = torch.Generator().manual_seed(77)
+    with torch.no_grad(): h.o.weight.copy_(torch.randn(h.o.weight.shape, generator=g).to(dev)); h.o.bias.zero_()
+    idx = np.arange(len(D['m'])); mk = np.arange(D['K']) < D['m'][:, None]; f = []
+    with torch.no_grad():
+        for i in range(0, len(idx), 8192): x, c, *_ = batch(D, idx[i:i + 8192]); f.append(h.eval()(x, c)[..., 0].cpu().numpy())
+    f = np.where(mk, np.concatenate(f), 0)
+    f = np.where(mk, f - f.sum(1, keepdims=True) / D['m'][:, None], 0); f *= a.inject / f[mk].std(); D['u'] = (D['u'] + f).astype(np.float32)
+    lp = logpi(D, idx); return max(((np.where(mk, f, -1e9) + l * lp).argmax(1) for l in LAMS), key=lambda c: gain(D, idx, c)[0])
 LAMS = [0, .003, .01, .02, .03, .05, .08, .12, .2, .4]
 
 if a.cmd == 'eval':
@@ -73,6 +84,7 @@ if a.cmd == 'eval':
 
 torch.manual_seed(1); rng = np.random.default_rng(1)
 D = load(a.data, a.maxn); va = np.where(D['seed'] % 20 == 0)[0]; tr = np.where(D['seed'] % 20 != 0)[0]
+if a.inject: inject(D)
 print(f'训练 {len(tr)} 决策,验证 {len(va)}', flush=True)
 net, man = R.load_net(a.init); ref = predict(net, D, va)
 if a.mode == 'adv':
@@ -111,6 +123,6 @@ for ep in range(a.epochs):
     evaluate(f'ep {ep+1} loss {float(tot)/max(1,nb):.4f}')
 print('最好', best)
 if glob.glob(os.path.join(a.test, 'd*.bin')):
-    net, _ = R.load_net(os.path.join(a.out, 'play')); T = load(a.test); idx = np.arange(len(T['m'])); ch = pick(net, T, idx, best[1])
-    print(f'留出集 {len(idx)} 决策:'); report(T, idx, [('新网络', ch)])
+    net, _ = R.load_net(os.path.join(a.out, 'play')); T = load(a.test); idx = np.arange(len(T['m'])); ex = [('埋的信号本身(上限)', inject(T))] if a.inject else []; ch = pick(net, T, idx, best[1])
+    print(f'留出集 {len(idx)} 决策:'); report(T, idx, ex + [('新网络', ch)])
     for lo, hi in ((1, 4), (5, 8), (9, 12)): q = (T['hn'] >= lo) & (T['hn'] <= hi); print(f' 手里 {lo}~{hi} 张:{q.sum()}'); report(T, idx[q], [('新网络', ch[q])])
